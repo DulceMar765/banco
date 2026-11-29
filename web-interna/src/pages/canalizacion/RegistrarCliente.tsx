@@ -9,15 +9,22 @@ import {
   Upload,
   UserPlus,
   X,
+  Eye,
+  EyeOff,
+  LockKeyhole,
 } from "lucide-react";
 
 import type { Cliente } from "./Escritorio";
 
 import "./RegistrarCliente.css";
 
+type DatosRegistroCliente = Omit<Cliente, "id" | "cuenta" | "estado"> & {
+  contrasena: string;
+};
+
 type RegistrarClienteProps = {
   onRegistrar: (
-    datos: Omit<Cliente, "id" | "cuenta" | "estado">
+    datos: DatosRegistroCliente
   ) => Promise<void> | void;
   onCancelar: () => void;
 };
@@ -41,6 +48,13 @@ function RegistrarCliente({
   const [direccion, setDireccion] = useState("");
   const [ingreso, setIngreso] = useState("");
   const [tipoIngreso, setTipoIngreso] = useState("");
+
+  const [contrasena, setContrasena] = useState("");
+  const [confirmarContrasena, setConfirmarContrasena] = useState("");
+
+  const [mostrarContrasena, setMostrarContrasena] = useState(false);
+  const [mostrarConfirmacion, setMostrarConfirmacion] = useState(false);
+
   const [documentos, setDocumentos] = useState<Documentos>({});
   const [error, setError] = useState<string | null>(null);
   const [guardando, setGuardando] = useState(false);
@@ -64,9 +78,22 @@ function RegistrarCliente({
     }));
   };
 
-  const manejarRegistro = async (evento: FormEvent<HTMLFormElement>) => {
+  const manejarRegistro = async (
+    evento: FormEvent<HTMLFormElement>
+  ) => {
     evento.preventDefault();
     setError(null);
+
+    if (contrasena.length < 8) {
+      setError("La contraseña debe tener al menos 8 caracteres.");
+      return;
+    }
+
+    if (contrasena !== confirmarContrasena) {
+      setError("Las contraseñas no coinciden.");
+      return;
+    }
+
     setGuardando(true);
 
     try {
@@ -80,9 +107,14 @@ function RegistrarCliente({
         ingreso: ingreso ? Number(ingreso) : undefined,
         tipoIngreso,
         documentos,
+        contrasena,
       });
-    } catch (err: any) {
-      setError(err?.message || "Ocurrió un error al registrar al socio.");
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Ocurrió un error al registrar al socio."
+      );
     } finally {
       setGuardando(false);
     }
@@ -118,6 +150,7 @@ function RegistrarCliente({
   return (
     <section className="es-section registrar-cliente">
 
+      {/* ENCABEZADO */}
       <div className="registrar-heading">
         <button
           type="button"
@@ -132,30 +165,20 @@ function RegistrarCliente({
           <span className="registrar-eyebrow">
             GESTIÓN DE CLIENTES
           </span>
+
           <h1>Registrar cliente</h1>
+
           <p>
             Captura la información necesaria para dar de alta a un nuevo socio.
           </p>
         </div>
       </div>
 
+      {/* MENSAJE DE ERROR */}
       {error && (
-        <div
-          role="alert"
-          style={{
-            background: "#fee2e2",
-            border: "1px solid #ef4444",
-            color: "#991b1b",
-            padding: "0.85rem 1.25rem",
-            borderRadius: "0.5rem",
-            marginBottom: "1.25rem",
-            fontWeight: 500,
-            display: "flex",
-            alignItems: "center",
-            gap: "0.5rem"
-          }}
-        >
-          <span>⚠️ {error}</span>
+        <div className="registrar-error" role="alert">
+          <span>⚠️</span>
+          {error}
         </div>
       )}
 
@@ -164,8 +187,9 @@ function RegistrarCliente({
         onSubmit={manejarRegistro}
       >
 
-        {/* Información personal */}
+        {/* INFORMACIÓN PERSONAL */}
         <div className="es-card registrar-card">
+
           <div className="registrar-card-heading">
             <div className="registrar-icon">
               <UserRound size={19} />
@@ -178,8 +202,10 @@ function RegistrarCliente({
           </div>
 
           <div className="registrar-fields">
+
             <div className="registrar-field registrar-field-full">
               <label htmlFor="nombre">Nombre completo</label>
+
               <input
                 id="nombre"
                 type="text"
@@ -192,6 +218,7 @@ function RegistrarCliente({
 
             <div className="registrar-field">
               <label htmlFor="correo">Correo electrónico</label>
+
               <input
                 id="correo"
                 type="email"
@@ -204,6 +231,7 @@ function RegistrarCliente({
 
             <div className="registrar-field">
               <label htmlFor="telefono">Número telefónico</label>
+
               <input
                 id="telefono"
                 type="tel"
@@ -216,6 +244,7 @@ function RegistrarCliente({
 
             <div className="registrar-field">
               <label htmlFor="rfc">RFC</label>
+
               <input
                 id="rfc"
                 type="text"
@@ -227,6 +256,7 @@ function RegistrarCliente({
 
             <div className="registrar-field">
               <label htmlFor="curp">CURP</label>
+
               <input
                 id="curp"
                 type="text"
@@ -235,11 +265,122 @@ function RegistrarCliente({
                 placeholder="CURP del cliente"
               />
             </div>
+
           </div>
         </div>
 
-        {/* Domicilio */}
+        {/* ACCESO DEL CLIENTE */}
         <div className="es-card registrar-card">
+
+          <div className="registrar-card-heading">
+            <div className="registrar-icon registrar-icon-lock">
+              <LockKeyhole size={19} />
+            </div>
+
+            <div>
+              <h2>Acceso del cliente</h2>
+              <p>
+                Configura las credenciales que utilizará para ingresar a BANUAT.
+              </p>
+            </div>
+          </div>
+
+          <div className="registrar-fields">
+
+            <div className="registrar-field">
+              <label htmlFor="contrasena">
+                Contraseña
+              </label>
+
+              <div className="registrar-password-wrapper">
+                <input
+                  id="contrasena"
+                  type={mostrarContrasena ? "text" : "password"}
+                  value={contrasena}
+                  onChange={(e) => setContrasena(e.target.value)}
+                  placeholder="Crear contraseña"
+                  minLength={8}
+                  autoComplete="new-password"
+                  required
+                />
+
+                <button
+                  type="button"
+                  className="registrar-password-toggle"
+                  onClick={() => setMostrarContrasena(!mostrarContrasena)}
+                  aria-label={
+                    mostrarContrasena
+                      ? "Ocultar contraseña"
+                      : "Mostrar contraseña"
+                  }
+                >
+                  {mostrarContrasena
+                    ? <EyeOff size={18} />
+                    : <Eye size={18} />
+                  }
+                </button>
+              </div>
+
+              <small className="registrar-field-hint">
+                Utiliza al menos 8 caracteres.
+              </small>
+            </div>
+
+            <div className="registrar-field">
+              <label htmlFor="confirmarContrasena">
+                Confirmar contraseña
+              </label>
+
+              <div className="registrar-password-wrapper">
+                <input
+                  id="confirmarContrasena"
+                  type={mostrarConfirmacion ? "text" : "password"}
+                  value={confirmarContrasena}
+                  onChange={(e) => setConfirmarContrasena(e.target.value)}
+                  placeholder="Repetir contraseña"
+                  minLength={8}
+                  autoComplete="new-password"
+                  required
+                />
+
+                <button
+                  type="button"
+                  className="registrar-password-toggle"
+                  onClick={() => setMostrarConfirmacion(!mostrarConfirmacion)}
+                  aria-label={
+                    mostrarConfirmacion
+                      ? "Ocultar contraseña"
+                      : "Mostrar contraseña"
+                  }
+                >
+                  {mostrarConfirmacion
+                    ? <EyeOff size={18} />
+                    : <Eye size={18} />
+                  }
+                </button>
+              </div>
+
+              {confirmarContrasena.length > 0 && (
+                <small
+                  className={
+                    contrasena === confirmarContrasena
+                      ? "registrar-password-match"
+                      : "registrar-password-error"
+                  }
+                >
+                  {contrasena === confirmarContrasena
+                    ? "✓ Las contraseñas coinciden"
+                    : "Las contraseñas no coinciden"}
+                </small>
+              )}
+            </div>
+
+          </div>
+        </div>
+
+        {/* DOMICILIO */}
+        <div className="es-card registrar-card">
+
           <div className="registrar-card-heading">
             <div className="registrar-icon">
               <MapPin size={19} />
@@ -252,8 +393,10 @@ function RegistrarCliente({
           </div>
 
           <div className="registrar-fields">
+
             <div className="registrar-field registrar-field-full">
               <label htmlFor="direccion">Dirección completa</label>
+
               <textarea
                 id="direccion"
                 value={direccion}
@@ -262,11 +405,13 @@ function RegistrarCliente({
                 rows={3}
               />
             </div>
+
           </div>
         </div>
 
-        {/* Información económica */}
+        {/* INFORMACIÓN ECONÓMICA */}
         <div className="es-card registrar-card">
+
           <div className="registrar-card-heading">
             <div className="registrar-icon green">
               <Wallet size={19} />
@@ -279,8 +424,10 @@ function RegistrarCliente({
           </div>
 
           <div className="registrar-fields">
+
             <div className="registrar-field">
               <label htmlFor="ingreso">Ingreso mensual</label>
+
               <input
                 id="ingreso"
                 type="number"
@@ -293,6 +440,7 @@ function RegistrarCliente({
 
             <div className="registrar-field">
               <label htmlFor="tipoIngreso">Tipo de ingreso</label>
+
               <select
                 id="tipoIngreso"
                 value={tipoIngreso}
@@ -301,15 +449,19 @@ function RegistrarCliente({
                 <option value="">Seleccionar tipo de ingreso</option>
                 <option value="Nómina">Nómina</option>
                 <option value="Negocio propio">Negocio propio</option>
-                <option value="Actividad independiente">Actividad independiente</option>
+                <option value="Actividad independiente">
+                  Actividad independiente
+                </option>
                 <option value="Otro">Otro</option>
               </select>
             </div>
+
           </div>
         </div>
 
-        {/* Documentación */}
+        {/* DOCUMENTACIÓN */}
         <div className="es-card registrar-card">
+
           <div className="registrar-card-heading">
             <div className="registrar-icon">
               <FileText size={19} />
@@ -322,11 +474,13 @@ function RegistrarCliente({
           </div>
 
           <div className="registrar-documents">
+
             {camposDocumentos.map((documento) => (
               <div
                 className="registrar-document"
                 key={documento.campo}
               >
+
                 <div className="registrar-document-info">
                   <div className="registrar-document-icon">
                     <FileText size={18} />
@@ -345,9 +499,14 @@ function RegistrarCliente({
                 </div>
 
                 <div className="registrar-document-actions">
+
                   <label className="registrar-upload">
                     <Upload size={15} />
-                    {documentos[documento.campo] ? "Cambiar" : "Adjuntar"}
+
+                    {documentos[documento.campo]
+                      ? "Cambiar"
+                      : "Adjuntar"
+                    }
 
                     <input
                       type="file"
@@ -368,14 +527,17 @@ function RegistrarCliente({
                       <X size={16} />
                     </button>
                   )}
+
                 </div>
               </div>
             ))}
+
           </div>
         </div>
 
-        {/* Acciones */}
+        {/* ACCIONES */}
         <div className="registrar-actions">
+
           <button
             type="button"
             className="es-btn es-btn-secondary"
@@ -390,8 +552,13 @@ function RegistrarCliente({
             disabled={guardando}
           >
             <UserPlus size={17} />
-            {guardando ? "Registrando socio..." : "Registrar cliente"}
+
+            {guardando
+              ? "Registrando socio..."
+              : "Registrar cliente"
+            }
           </button>
+
         </div>
 
       </form>

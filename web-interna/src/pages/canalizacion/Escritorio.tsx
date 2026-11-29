@@ -1,4 +1,3 @@
-
 import { useState, useEffect } from "react";
 import {
   LayoutDashboard,
@@ -30,7 +29,8 @@ import {
   fetchClientes,
   fetchSolicitudes,
   registrarClienteApi,
-  registrarSolicitudApi
+  registrarSolicitudApi,
+  type DatosRegistroCliente,
 } from "../../services/escritorio";
 
 import "./Escritorio.css";
@@ -77,39 +77,28 @@ export type Solicitud = {
   motivo?: string;
 };
 
+/**
+ * Información necesaria para registrar una solicitud.
+ * Los IDs son obligatorios porque el backend relaciona
+ * la solicitud con el cliente y el producto reales.
+ */
+export type DatosSolicitud = Omit<
+  Solicitud,
+  "id" | "fecha" | "estado"
+> & {
+  clienteId: number;
+  productoId: number;
+};
+
 const menuPrincipal = [
-  {
-    nombre: "Inicio" as Modulo,
-    icono: LayoutDashboard,
-  },
-  {
-    nombre: "Registrar cliente" as Modulo,
-    icono: UserPlus,
-  },
-  {
-    nombre: "Clientes" as Modulo,
-    icono: Users,
-  },
-  {
-    nombre: "Solicitudes" as Modulo,
-    icono: FileText,
-  },
-  {
-    nombre: "Productos" as Modulo,
-    icono: BriefcaseBusiness,
-  },
-  {
-    nombre: "Seguimiento" as Modulo,
-    icono: ClipboardList,
-  },
-  {
-    nombre: "Actividad" as Modulo,
-    icono: History,
-  },
-  {
-    nombre: "Mensajes de duda" as Modulo,
-    icono: MessageCircleQuestion,
-  },
+  { nombre: "Inicio" as Modulo, icono: LayoutDashboard },
+  { nombre: "Registrar cliente" as Modulo, icono: UserPlus },
+  { nombre: "Clientes" as Modulo, icono: Users },
+  { nombre: "Solicitudes" as Modulo, icono: FileText },
+  { nombre: "Productos" as Modulo, icono: BriefcaseBusiness },
+  { nombre: "Seguimiento" as Modulo, icono: ClipboardList },
+  { nombre: "Actividad" as Modulo, icono: History },
+  { nombre: "Mensajes de duda" as Modulo, icono: MessageCircleQuestion },
 ];
 
 type EscritorioProps = {
@@ -124,7 +113,12 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [solicitudes, setSolicitudes] = useState<Solicitud[]>([]);
 
-  // Cargar clientes y solicitudes reales desde el backend al montar el componente
+  const [productoInicial, setProductoInicial] = useState("");
+  const [productoInicialId, setProductoInicialId] = useState<number | null>(null);
+  const [clienteInicial, setClienteInicial] = useState<Cliente | null>(null);
+  const [abrirModalDirecto, setAbrirModalDirecto] = useState(false);
+
+  // Cargar clientes y solicitudes desde el backend.
   useEffect(() => {
     let montado = true;
 
@@ -132,28 +126,24 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
       try {
         const [listaClientes, listaSolicitudes] = await Promise.all([
           fetchClientes(),
-          fetchSolicitudes()
+          fetchSolicitudes(),
         ]);
 
-        if (montado) {
-          setClientes(listaClientes);
-          setSolicitudes(listaSolicitudes);
-        }
-      } catch (err) {
-        console.warn("No se pudieron cargar datos iniciales del backend:", err);
+        if (!montado) return;
+
+        setClientes(listaClientes);
+        setSolicitudes(listaSolicitudes);
+      } catch (error) {
+        console.error("No se pudieron cargar los datos iniciales:", error);
       }
     }
 
-    cargarDatos();
+    void cargarDatos();
 
     return () => {
       montado = false;
     };
   }, []);
-
-  const [productoInicial, setProductoInicial] = useState("");
-  const [clienteInicial, setClienteInicial] = useState<Cliente | null>(null);
-  const [abrirModalDirecto, setAbrirModalDirecto] = useState(false);
 
   const cambiarModulo = (modulo: Modulo) => {
     setModuloActual(modulo);
@@ -161,67 +151,52 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
     setMenuAbierto(false);
     setAbrirModalDirecto(false);
     setProductoInicial("");
+    setProductoInicialId(null);
     setClienteInicial(null);
   };
 
+  // Registrar un cliente.
   const registrarCliente = async (
-    datos: Omit<Cliente, "id" | "cuenta" | "estado">
-  ) => {
+    datos: DatosRegistroCliente
+  ): Promise<void> => {
     try {
       const creado = await registrarClienteApi(datos);
 
-      if (creado) {
-        setClientes((actuales) => [creado, ...actuales]);
-        cambiarModulo("Clientes");
-      }
-    } catch (err: any) {
-      // Si el servidor retornó un error de validación, propagarlo al formulario
-      if (err?.message && !err.message.includes("Failed to fetch")) {
-        throw err;
+      if (!creado) {
+        throw new Error("El servidor no devolvió los datos del cliente.");
       }
 
-      // Fallback local en caso de que el backend esté apagado
-      const nuevoCliente: Cliente = {
-        ...datos,
-        id: Date.now(),
-        cuenta: `PEND-${String(clientes.length + 1).padStart(4, "0")}`,
-        estado: "Pendiente de documentos",
-      };
-
-      setClientes((actuales) => [...actuales, nuevoCliente]);
+      setClientes((actuales) => [creado, ...actuales]);
       cambiarModulo("Clientes");
+    } catch (error) {
+      console.error("No se pudo registrar el cliente:", error);
+      throw error;
     }
   };
 
+  // Registrar una solicitud con los IDs reales.
   const registrarSolicitud = async (
-    datos: Omit<Solicitud, "id" | "fecha" | "estado">
-  ) => {
+    datos: DatosSolicitud
+  ): Promise<void> => {
     try {
       const creada = await registrarSolicitudApi(datos);
 
-      if (creada) {
-        setSolicitudes((actuales) => [creada, ...actuales]);
-      } else {
-        throw new Error("Respuesta vacía del servidor");
+      if (!creada) {
+        throw new Error("El servidor no devolvió la solicitud registrada.");
       }
-    } catch {
-      // Fallback local
-      const nuevaSolicitud: Solicitud = {
-        ...datos,
-        id: Date.now(),
-        fecha: new Date().toLocaleDateString("es-MX"),
-        estado: "Enviada a supervisión",
-      };
 
-      setSolicitudes((actuales) => [...actuales, nuevaSolicitud]);
+      setSolicitudes((actuales) => [creada, ...actuales]);
+      cambiarModulo("Solicitudes");
+    } catch (error) {
+      console.error("Error al registrar la solicitud:", error);
+      throw error;
     }
-
-    cambiarModulo("Solicitudes");
   };
 
-  // Recibe el producto seleccionado desde el catálogo y abre el modal directamente
+  // Abrir el formulario desde el catálogo de productos.
   const abrirSolicitud = (producto: ProductoFinanciero) => {
     setProductoInicial(producto.nombre);
+    setProductoInicialId(producto.id);
     setClienteInicial(null);
     setAbrirModalDirecto(true);
     setModuloActual("Solicitudes");
@@ -229,10 +204,11 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
     setMenuAbierto(false);
   };
 
-  // Abre la solicitud preseleccionando un socio desde el directorio
+  // Abrir el formulario desde la ficha de un cliente.
   const abrirSolicitudParaCliente = (cliente: Cliente) => {
     setClienteInicial(cliente);
     setProductoInicial("Préstamo Personal Tradicional");
+    setProductoInicialId(null);
     setAbrirModalDirecto(true);
     setModuloActual("Solicitudes");
     setBusqueda("");
@@ -250,6 +226,14 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
           />
         );
 
+      case "Registrar cliente":
+        return (
+          <RegistrarCliente
+            onRegistrar={registrarCliente}
+            onCancelar={() => cambiarModulo("Clientes")}
+          />
+        );
+
       case "Clientes":
         return (
           <Clientes
@@ -260,14 +244,6 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
           />
         );
 
-      case "Registrar cliente":
-        return (
-          <RegistrarCliente
-            onRegistrar={registrarCliente}
-            onCancelar={() => cambiarModulo("Clientes")}
-          />
-        );
-
       case "Solicitudes":
         return (
           <Solicitudes
@@ -275,6 +251,7 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
             solicitudes={solicitudes}
             busqueda={busqueda}
             productoInicial={productoInicial}
+            productoInicialId={productoInicialId}
             clienteInicial={clienteInicial}
             abrirModalDirecto={abrirModalDirecto}
             onRegistrar={registrarSolicitud}
@@ -282,11 +259,7 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
         );
 
       case "Productos":
-        return (
-          <Productos
-            onCrearSolicitud={abrirSolicitud}
-          />
-        );
+        return <Productos onCrearSolicitud={abrirSolicitud} />;
 
       case "Seguimiento":
         return (
@@ -320,9 +293,11 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
   return (
     <div className="escritorio">
       <div className="escritorio-shell">
-
-        {/* Menú lateral */}
-        <aside className={`es-sidebar ${menuAbierto ? "es-sidebar-open" : ""}`}>
+        <aside
+          className={`es-sidebar ${
+            menuAbierto ? "es-sidebar-open" : ""
+          }`}
+        >
           <div className="es-sidebar-header">
             <div className="es-logo">
               <div className="es-logo-icon">
@@ -344,9 +319,7 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
             </button>
           </div>
 
-          <div className="es-sidebar-label">
-            MENÚ PRINCIPAL
-          </div>
+          <div className="es-sidebar-label">MENÚ PRINCIPAL</div>
 
           <nav className="es-navigation">
             {menuPrincipal.map((item) => {
@@ -399,7 +372,6 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
           </div>
         </aside>
 
-        {/* Fondo para cerrar el menú en móvil */}
         {menuAbierto && (
           <button
             className="es-sidebar-overlay"
@@ -408,7 +380,6 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
           />
         )}
 
-        {/* Contenido principal */}
         <main className="es-main">
           <header className="es-topbar">
             <div className="es-top-left">
@@ -466,39 +437,10 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
                   <span>Escritorio</span>
                 </div>
               </div>
-
-              {onLogout && (
-                <button
-                  type="button"
-                  className="es-logout-btn"
-                  title="Cerrar sesión"
-                  aria-label="Cerrar sesión"
-                  onClick={onLogout}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    padding: "8px 14px",
-                    background: "#fef2f2",
-                    border: "1px solid #fecaca",
-                    borderRadius: "8px",
-                    color: "#dc2626",
-                    cursor: "pointer",
-                    fontWeight: 600,
-                    fontSize: "13px",
-                    marginLeft: "8px",
-                  }}
-                >
-                  <LogOut size={16} />
-                  <span>Salir</span>
-                </button>
-              )}
             </div>
           </header>
 
-          <div className="es-content">
-            {renderizarModulo()}
-          </div>
+          <div className="es-content">{renderizarModulo()}</div>
         </main>
       </div>
     </div>

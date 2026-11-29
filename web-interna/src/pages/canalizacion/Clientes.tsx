@@ -27,10 +27,20 @@ type ClientesProps = {
   onIniciarSolicitud?: (cliente: Cliente) => void;
 };
 
-function moneda(cantidad?: number) {
-  if (cantidad === undefined) return "—";
+// =========================================
+// FUNCIONES AUXILIARES
+// =========================================
 
-  return cantidad.toLocaleString("es-MX", {
+function texto(valor: unknown): string {
+  return String(valor ?? "");
+}
+
+function moneda(cantidad?: number) {
+  if (cantidad === undefined || cantidad === null || !Number.isFinite(Number(cantidad))) {
+    return "—";
+  }
+
+  return Number(cantidad).toLocaleString("es-MX", {
     style: "currency",
     currency: "MXN",
     maximumFractionDigits: 0,
@@ -47,47 +57,62 @@ function Clientes({
     useState<Cliente | null>(null);
 
   // =========================================
+  // NORMALIZACIÓN DE CLIENTES
+  // =========================================
+
+  const clientesSeguros = useMemo(() => {
+    if (!Array.isArray(clientes)) return [];
+
+    return clientes.filter(
+      (cliente): cliente is Cliente =>
+        cliente !== null && typeof cliente === "object"
+    );
+  }, [clientes]);
+
+  // =========================================
   // FILTRAR CLIENTES
   // =========================================
 
   const listaClientes = useMemo(() => {
-    const termino = busqueda.toLowerCase().trim();
+    const termino = texto(busqueda).toLowerCase().trim();
 
-    if (!termino) return clientes;
+    if (!termino) return clientesSeguros;
 
-    return clientes.filter((cliente) =>
-      [
+    return clientesSeguros.filter((cliente) => {
+      const datos = [
         cliente.nombre,
         cliente.correo,
         cliente.telefono,
         cliente.cuenta,
         cliente.rfc,
-      ]
-        .filter(Boolean)
-        .some((dato) => dato!.toLowerCase().includes(termino))
-    );
-  }, [clientes, busqueda]);
+      ];
+
+      return datos.some((dato) =>
+        texto(dato).toLowerCase().includes(termino)
+      );
+    });
+  }, [clientesSeguros, busqueda]);
 
   // =========================================
   // ESTADÍSTICAS
   // =========================================
 
-  const activos = clientes.filter(
-    (cliente) => cliente.estado === "Activo"
+  const activos = clientesSeguros.filter(
+    (cliente) =>
+      texto(cliente.estado).toLowerCase() === "activo"
   ).length;
 
-  const pendientes = clientes.filter(
-    (cliente) => {
-      const estado = cliente.estado.toLowerCase();
+  const pendientes = clientesSeguros.filter((cliente) => {
+    const estado = texto(cliente.estado).toLowerCase();
 
-      return (
-        estado.includes("pendiente") ||
-        estado.includes("revisión")
-      );
-    }
-  ).length;
+    return (
+      estado.includes("pendiente") ||
+      estado.includes("revisión") ||
+      estado.includes("revision")
+    );
+  }).length;
 
-  const cuentasVinculadas = clientes.filter(
+  const cuentasVinculadas = clientesSeguros.filter(
     (cliente) => Boolean(cliente.cuenta)
   ).length;
 
@@ -95,11 +120,16 @@ function Clientes({
   // CLASE DEL ESTADO
   // =========================================
 
-  const estadoClase = (estado: string) => {
-    const valor = estado.toLowerCase();
+  const estadoClase = (estado?: string | null) => {
+    const valor = texto(estado).toLowerCase();
 
-    if (valor.includes("activo")) return "clientes-estado-activo";
-    if (valor.includes("pendiente")) return "clientes-estado-pendiente";
+    if (valor.includes("activo")) {
+      return "clientes-estado-activo";
+    }
+
+    if (valor.includes("pendiente")) {
+      return "clientes-estado-pendiente";
+    }
 
     return "clientes-estado-revision";
   };
@@ -138,7 +168,7 @@ function Clientes({
             </button>
 
             <span className={`es-status ${estadoClase(cliente.estado)}`}>
-              {cliente.estado}
+              {texto(cliente.estado) || "Sin estado"}
             </span>
           </div>
 
@@ -162,7 +192,7 @@ function Clientes({
 
         <div className="clientes-profile-card">
           <div className="clientes-profile-avatar">
-            {cliente.nombre.charAt(0)}
+            {texto(cliente.nombre).charAt(0).toUpperCase() || "C"}
           </div>
 
           <div className="clientes-profile-info">
@@ -170,9 +200,9 @@ function Clientes({
               EXPEDIENTE DEL CLIENTE
             </span>
 
-            <h1>{cliente.nombre}</h1>
+            <h1>{texto(cliente.nombre) || "Cliente sin nombre"}</h1>
 
-            <p>{cliente.cuenta}</p>
+            <p>{texto(cliente.cuenta) || "Sin cuenta registrada"}</p>
           </div>
         </div>
 
@@ -198,7 +228,7 @@ function Clientes({
 
                 <div>
                   <span>Correo electrónico</span>
-                  <strong>{cliente.correo}</strong>
+                  <strong>{texto(cliente.correo) || "No registrado"}</strong>
                 </div>
               </div>
 
@@ -207,7 +237,7 @@ function Clientes({
 
                 <div>
                   <span>Teléfono</span>
-                  <strong>{cliente.telefono}</strong>
+                  <strong>{texto(cliente.telefono) || "No registrado"}</strong>
                 </div>
               </div>
 
@@ -216,7 +246,7 @@ function Clientes({
 
                 <div>
                   <span>RFC</span>
-                  <strong>{cliente.rfc || "No registrado"}</strong>
+                  <strong>{texto(cliente.rfc) || "No registrado"}</strong>
                 </div>
               </div>
 
@@ -225,7 +255,7 @@ function Clientes({
 
                 <div>
                   <span>CURP</span>
-                  <strong>{cliente.curp || "No registrado"}</strong>
+                  <strong>{texto(cliente.curp) || "No registrado"}</strong>
                 </div>
               </div>
 
@@ -234,7 +264,7 @@ function Clientes({
 
                 <div>
                   <span>Dirección</span>
-                  <strong>{cliente.direccion || "No registrada"}</strong>
+                  <strong>{texto(cliente.direccion) || "No registrada"}</strong>
                 </div>
               </div>
 
@@ -261,17 +291,17 @@ function Clientes({
 
             <div className="clientes-financial-row">
               <span>Tipo de ingreso</span>
-              <strong>{cliente.tipoIngreso || "No registrado"}</strong>
+              <strong>{texto(cliente.tipoIngreso) || "No registrado"}</strong>
             </div>
 
             <div className="clientes-financial-row">
               <span>Estado del cliente</span>
-              <strong>{cliente.estado}</strong>
+              <strong>{texto(cliente.estado) || "Sin estado"}</strong>
             </div>
 
             <div className="clientes-financial-row">
               <span>Número de cuenta</span>
-              <strong>{cliente.cuenta}</strong>
+              <strong>{texto(cliente.cuenta) || "No registrada"}</strong>
             </div>
 
           </div>
@@ -420,7 +450,7 @@ function Clientes({
 
           <div className="es-stat-content">
             <span>Total de clientes</span>
-            <strong>{clientes.length}</strong>
+            <strong>{clientesSeguros.length}</strong>
             <small>Socios registrados</small>
           </div>
         </div>
@@ -505,33 +535,33 @@ function Clientes({
 
             <tbody>
 
-              {listaClientes.map((cliente) => (
+              {listaClientes.map((cliente, indice) => (
 
-                <tr key={cliente.id}>
+                <tr key={cliente.id ?? indice}>
 
                   <td>
                     <div className="clientes-table-person">
 
                       <div className="clientes-table-avatar">
-                        {cliente.nombre.charAt(0)}
+                        {texto(cliente.nombre).charAt(0).toUpperCase() || "C"}
                       </div>
 
-                      <strong>{cliente.nombre}</strong>
+                      <strong>{texto(cliente.nombre) || "Sin nombre"}</strong>
 
                     </div>
                   </td>
 
-                  <td>{cliente.correo}</td>
+                  <td>{texto(cliente.correo) || "—"}</td>
 
-                  <td>{cliente.telefono}</td>
+                  <td>{texto(cliente.telefono) || "—"}</td>
 
-                  <td>{cliente.cuenta}</td>
+                  <td>{texto(cliente.cuenta) || "—"}</td>
 
                   <td>
                     <span
                       className={`es-status ${estadoClase(cliente.estado)}`}
                     >
-                      {cliente.estado}
+                      {texto(cliente.estado) || "Sin estado"}
                     </span>
                   </td>
 

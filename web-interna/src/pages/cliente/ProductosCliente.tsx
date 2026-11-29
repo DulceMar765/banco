@@ -1,3 +1,4 @@
+
 import { useState, useEffect } from "react";
 import {
   Wallet,
@@ -7,43 +8,94 @@ import {
   CalendarDays,
   CircleDollarSign,
   ChevronRight,
+  Clock3,
+  CheckCircle2,
+  AlertCircle,
 } from "lucide-react";
 
 import { fetchSocio } from "../../services/auth";
 import "./ProductosCliente.css";
 
+type Productos = {
+  cuentas: any[];
+  prestamos: any[];
+  solicitudes: any[];
+};
+
+const estadoSolicitud = (estado: string) => {
+  switch (estado) {
+    case "SUBMITTED":
+      return "Enviada";
+    case "UNDER_REVIEW":
+      return "En revisión";
+    case "APPROVED":
+      return "Aprobada · Pendiente de desembolso";
+    default:
+      return estado;
+  }
+};
+
 export default function ProductosCliente() {
-  const [productos, setProductos] = useState<{ cuentas: any[]; prestamos: any[] }>({
+  const [productos, setProductos] = useState<Productos>({
     cuentas: [],
     prestamos: [],
+    solicitudes: [],
   });
+
+  const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     const cargarProductos = async () => {
       try {
+        setCargando(true);
+        setError("");
+
         const res = await fetchSocio("/api/socio/productos");
+
         const data = await res.json();
-        if (data && !data.error) {
-          setProductos({
-            cuentas: Array.isArray(data.cuentas) ? data.cuentas : [],
-            prestamos: Array.isArray(data.prestamos) ? data.prestamos : [],
-          });
+
+        if (!res.ok || data.error) {
+          throw new Error(data.error || "No fue posible consultar tus productos.");
         }
+
+        setProductos({
+          cuentas: Array.isArray(data.cuentas) ? data.cuentas : [],
+          prestamos: Array.isArray(data.prestamos) ? data.prestamos : [],
+          solicitudes: Array.isArray(data.solicitudes) ? data.solicitudes : [],
+        });
       } catch (err) {
         console.error("Error al cargar productos:", err);
+        setError(
+          err instanceof Error
+            ? err.message
+            : "No fue posible cargar tus productos."
+        );
+      } finally {
+        setCargando(false);
       }
     };
 
     cargarProductos();
   }, []);
 
-  const totalProductos = productos.cuentas.length + productos.prestamos.length;
-  const saldoTotalCuentas = productos.cuentas.reduce((acc, c) => acc + (Number(c.saldo) || 0), 0);
+  const totalProductos =
+    productos.cuentas.length + productos.prestamos.length;
+
+  const saldoTotalCuentas = productos.cuentas.reduce(
+    (acc, c) => acc + (Number(c.saldo) || 0),
+    0
+  );
+
+  const formatoDinero = (cantidad: number) =>
+    Number(cantidad || 0).toLocaleString("es-MX", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
 
   return (
     <section className="productos-cliente">
 
-      {/* ENCABEZADO */}
       <div className="prc-page-heading">
         <div>
           <span className="prc-eyebrow">
@@ -62,208 +114,457 @@ export default function ProductosCliente() {
         </div>
       </div>
 
-      {/* RESUMEN */}
-      <div className="prc-summary-grid">
-
-        <div className="prc-summary-card">
-          <div className="prc-summary-icon prc-orange">
-            <Wallet size={21} />
-          </div>
-
-          <div>
-            <span>Productos asociados</span>
-            <strong>{totalProductos}</strong>
-            <small>{totalProductos === 1 ? "1 producto activo" : `${totalProductos} productos activos`}</small>
-          </div>
+      {error && (
+        <div className="prc-empty-state">
+          <AlertCircle size={24} />
+          <p>{error}</p>
         </div>
+      )}
 
-        <div className="prc-summary-card">
-          <div className="prc-summary-icon prc-green">
+      {cargando ? (
+        <div className="prc-empty-state">
+          <p>Consultando tus productos financieros...</p>
+        </div>
+      ) : (
+        <>
+          <div className="prc-summary-grid">
+
+            <div className="prc-summary-card">
+              <div className="prc-summary-icon prc-orange">
+                <Wallet size={21} />
+              </div>
+
+              <div>
+                <span>Productos contratados</span>
+                <strong>{totalProductos}</strong>
+                <small>Productos asociados a tu cuenta</small>
+              </div>
+            </div>
+
+            <div className="prc-summary-card">
+              <div className="prc-summary-icon prc-green">
+                <HandCoins size={21} />
+              </div>
+
+              <div>
+                <span>Préstamos</span>
+                <strong>{productos.prestamos.length}</strong>
+                <small>Préstamos con contrato</small>
+              </div>
+            </div>
+
+            <div className="prc-summary-card">
+              <div className="prc-summary-icon prc-purple">
+                <CircleDollarSign size={21} />
+              </div>
+
+              <div>
+                <span>Saldo en ahorro</span>
+                <strong>
+                  ${formatoDinero(saldoTotalCuentas)} MXN
+                </strong>
+                <small>Disponible en tus cuentas</small>
+              </div>
+            </div>
+
+          </div>
+
+          {/* SOLICITUDES DE PRÉSTAMO */}
+
+          <div className="prc-section-heading">
+            <div>
+              <h2>Mis solicitudes de préstamo</h2>
+              <p>
+                Consulta el estado de las solicitudes que has realizado.
+              </p>
+            </div>
+
+            <FileText size={21} />
+          </div>
+
+          <div className="prc-products-card">
+
+            <div className="prc-card-header">
+              <div className="prc-card-header-icon">
+                <FileText size={22} />
+              </div>
+
+              <div>
+                <h3>Seguimiento de solicitudes</h3>
+                <span>Estado de tus solicitudes de financiamiento</span>
+              </div>
+            </div>
+
+            {productos.solicitudes.length === 0 ? (
+              <div className="prc-empty-state">
+                <FileText size={27} />
+
+                <h3>Sin solicitudes pendientes</h3>
+
+                <p>
+                  Cuando realices una solicitud de préstamo,
+                  podrás consultar aquí su estado.
+                </p>
+              </div>
+            ) : (
+              <div style={{ padding: "16px 24px" }}>
+                {productos.solicitudes.map((s) => (
+                  <div
+                    key={s.id}
+                    style={{
+                      padding: "18px 0",
+                      borderBottom: "1px solid #f0f0f0",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        gap: "16px",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div>
+                        <strong
+                          style={{
+                            fontSize: "16px",
+                            color: "#4b2e1f",
+                            display: "block",
+                          }}
+                        >
+                          {s.nombre}
+                        </strong>
+
+                        <span
+                          style={{
+                            fontSize: "13px",
+                            color: "#777",
+                          }}
+                        >
+                          Folio: <code>{s.folio}</code>
+                        </span>
+                      </div>
+
+                      <span
+                        style={{
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          color:
+                            s.estado === "APPROVED"
+                              ? "#15803d"
+                              : s.estado === "UNDER_REVIEW"
+                              ? "#b45309"
+                              : "#555",
+                        }}
+                      >
+                        {s.estado === "APPROVED" ? (
+                          <CheckCircle2
+                            size={14}
+                            style={{
+                              display: "inline",
+                              verticalAlign: "middle",
+                              marginRight: "5px",
+                            }}
+                          />
+                        ) : (
+                          <Clock3
+                            size={14}
+                            style={{
+                              display: "inline",
+                              verticalAlign: "middle",
+                              marginRight: "5px",
+                            }}
+                          />
+                        )}
+
+                        {estadoSolicitud(s.estado)}
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: "12px",
+                        marginTop: "12px",
+                      }}
+                    >
+                      <div>
+                        <span style={{ fontSize: "12px", color: "#888" }}>
+                          Monto solicitado
+                        </span>
+
+                        <strong
+                          style={{
+                            display: "block",
+                            color: "#4b2e1f",
+                          }}
+                        >
+                          ${formatoDinero(s.montoSolicitado)} MXN
+                        </strong>
+                      </div>
+
+                      <div>
+                        <span style={{ fontSize: "12px", color: "#888" }}>
+                          Plazo
+                        </span>
+
+                        <strong
+                          style={{
+                            display: "block",
+                            color: "#4b2e1f",
+                          }}
+                        >
+                          {s.plazoMeses} meses
+                        </strong>
+                      </div>
+
+                      <div>
+                        <span style={{ fontSize: "12px", color: "#888" }}>
+                          Tasa
+                        </span>
+
+                        <strong
+                          style={{
+                            display: "block",
+                            color: "#4b2e1f",
+                          }}
+                        >
+                          {s.tasa}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {s.comentario && (
+                      <p
+                        style={{
+                          fontSize: "13px",
+                          color: "#666",
+                          marginTop: "12px",
+                        }}
+                      >
+                        Comentario: {s.comentario}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+          </div>
+
+          {/* PRÉSTAMOS CONTRATADOS */}
+
+          <div className="prc-section-heading">
+            <div>
+              <h2>Mis préstamos</h2>
+              <p>
+                Consulta los préstamos que ya tienen contrato y desembolso.
+              </p>
+            </div>
+
             <HandCoins size={21} />
           </div>
 
-          <div>
-            <span>Préstamos</span>
-            <strong>{productos.prestamos.length}</strong>
-            <small>Productos de financiamiento</small>
-          </div>
-        </div>
+          <div className="prc-products-card">
 
-        <div className="prc-summary-card">
-          <div className="prc-summary-icon prc-purple">
-            <CircleDollarSign size={21} />
-          </div>
+            <div className="prc-card-header">
+              <div className="prc-card-header-icon">
+                <HandCoins size={22} />
+              </div>
 
-          <div>
-            <span>Saldo en ahorro</span>
-            <strong>${saldoTotalCuentas.toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</strong>
-            <small>Disponible en tus cuentas</small>
-          </div>
-        </div>
-
-      </div>
-
-      {/* PRÉSTAMOS */}
-      <div className="prc-section-heading">
-        <div>
-          <h2>Mis préstamos</h2>
-          <p>
-            Consulta los préstamos vinculados a tu cuenta.
-          </p>
-        </div>
-
-        <HandCoins size={21} />
-      </div>
-
-      <div className="prc-products-card">
-
-        <div className="prc-card-header">
-          <div className="prc-card-header-icon">
-            <HandCoins size={22} />
-          </div>
-
-          <div>
-            <h3>Productos de financiamiento</h3>
-            <span>Información de tus préstamos</span>
-          </div>
-        </div>
-
-        {productos.prestamos.length === 0 ? (
-          <div className="prc-empty-state">
-            <div className="prc-empty-icon">
-              <FileText size={27} />
+              <div>
+                <h3>Préstamos contratados</h3>
+                <span>Información de tus créditos</span>
+              </div>
             </div>
 
-            <h3>Información de préstamos</h3>
+            {productos.prestamos.length === 0 ? (
+              <div className="prc-empty-state">
+                <FileText size={27} />
 
-            <p>
-              Actualmente no cuentas con contratos de préstamo activos.
-              Acércate con tu ejecutivo de sucursal para originar una solicitud.
-            </p>
-          </div>
-        ) : (
-          <div style={{ padding: "16px 24px" }}>
-            {productos.prestamos.map((p) => (
-              <div
-                key={p.id}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  padding: "16px 0",
-                  borderBottom: "1px solid #f0f0f0",
-                }}
-              >
-                <div>
-                  <strong style={{ fontSize: "16px", color: "#4b2e1f", display: "block" }}>
-                    {p.nombre}
-                  </strong>
-                  <span style={{ fontSize: "13px", color: "#777" }}>
-                    Contrato: <code>{p.numero}</code> · Plazo: {p.plazoMeses} meses · Tasa: {p.tasa}
-                  </span>
-                </div>
-                <div style={{ textAlign: "right" }}>
-                  <span style={{ fontSize: "12px", color: "#888", display: "block" }}>Saldo pendiente</span>
-                  <strong style={{ fontSize: "18px", color: "#b45309" }}>
-                    ${Number(p.saldoPendiente).toLocaleString("es-MX", { minimumFractionDigits: 2 })} MXN
-                  </strong>
-                </div>
+                <h3>Sin préstamos contratados</h3>
+
+                <p>
+                  Aquí aparecerán los préstamos que ya tengan
+                  contrato y desembolso registrado.
+                </p>
               </div>
-            ))}
+            ) : (
+              <div style={{ padding: "16px 24px" }}>
+                {productos.prestamos.map((p) => (
+                  <div
+                    key={p.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "12px",
+                      padding: "16px 0",
+                      borderBottom: "1px solid #f0f0f0",
+                    }}
+                  >
+                    <div>
+                      <strong
+                        style={{
+                          fontSize: "16px",
+                          color: "#4b2e1f",
+                          display: "block",
+                        }}
+                      >
+                        {p.nombre}
+                      </strong>
+
+                      <span style={{ fontSize: "13px", color: "#777" }}>
+                        Contrato: <code>{p.numero}</code> ·
+                        Plazo: {p.plazoMeses} meses · Tasa: {p.tasa}
+                      </span>
+                    </div>
+
+                    <div style={{ textAlign: "right" }}>
+                      <span
+                        style={{
+                          fontSize: "12px",
+                          color: "#888",
+                          display: "block",
+                        }}
+                      >
+                        Saldo pendiente
+                      </span>
+
+                      <strong
+                        style={{
+                          fontSize: "18px",
+                          color: "#b45309",
+                        }}
+                      >
+                        ${formatoDinero(p.saldoPendiente)} MXN
+                      </strong>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
           </div>
-        )}
 
-      </div>
+          {/* CUENTAS DE AHORRO */}
 
-      {/* OTROS PRODUCTOS */}
-      <div className="prc-section-heading">
-        <div>
-          <h2>Otros productos asociados</h2>
-          <p>
-            Consulta otros productos financieros vinculados a tu cuenta.
-          </p>
-        </div>
-
-        <CreditCard size={21} />
-      </div>
-
-      <div className="prc-products-card">
-
-        <div className="prc-card-header">
-          <div className="prc-card-header-icon prc-green">
-            <CreditCard size={22} />
-          </div>
-
-          <div>
-            <h3>Productos BANUAT</h3>
-            <span>Información de productos asociados</span>
-          </div>
-        </div>
-
-        {productos.cuentas.length === 0 ? (
-          <div className="prc-empty-state">
-            <div className="prc-empty-icon">
-              <Wallet size={27} />
+          <div className="prc-section-heading">
+            <div>
+              <h2>Otros productos asociados</h2>
+              <p>
+                Consulta las cuentas financieras vinculadas a tu cuenta.
+              </p>
             </div>
 
-            <h3>Información de productos</h3>
-
-            <p>
-              En este apartado se mostrarán los demás productos
-              que estén asociados a tu cuenta.
-            </p>
+            <CreditCard size={21} />
           </div>
-        ) : (
-          <div style={{ padding: "16px 24px" }}>
-            {productos.cuentas.map((c) => (
-              <div
-                key={c.id}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  padding: "16px 0",
-                  borderBottom: "1px solid #f0f0f0",
-                }}
-              >
-                <div>
-                  <strong style={{ fontSize: "16px", color: "#4b2e1f", display: "block" }}>
-                    {c.nombre}
-                  </strong>
-                  <span style={{ fontSize: "13px", color: "#777" }}>
-                    Cuenta: <code>{c.numero}</code> · Rendimiento: {c.tasa}
-                  </span>
-                </div>
-                <div style={{ textAlign: "right" }}>
-                  <span style={{ fontSize: "12px", color: "#888", display: "block" }}>Saldo disponible</span>
-                  <strong style={{ fontSize: "18px", color: "#16a34a" }}>
-                    ${Number(c.saldo).toLocaleString("es-MX", { minimumFractionDigits: 2 })} MXN
-                  </strong>
-                </div>
+
+          <div className="prc-products-card">
+
+            <div className="prc-card-header">
+              <div className="prc-card-header-icon prc-green">
+                <CreditCard size={22} />
               </div>
-            ))}
+
+              <div>
+                <h3>Productos BANUAT</h3>
+                <span>Información de tus cuentas</span>
+              </div>
+            </div>
+
+            {productos.cuentas.length === 0 ? (
+              <div className="prc-empty-state">
+                <Wallet size={27} />
+
+                <h3>Sin cuentas asociadas</h3>
+
+                <p>
+                  Cuando tengas una cuenta registrada,
+                  aparecerá en este apartado.
+                </p>
+              </div>
+            ) : (
+              <div style={{ padding: "16px 24px" }}>
+                {productos.cuentas.map((c) => (
+                  <div
+                    key={c.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "12px",
+                      padding: "16px 0",
+                      borderBottom: "1px solid #f0f0f0",
+                    }}
+                  >
+                    <div>
+                      <strong
+                        style={{
+                          fontSize: "16px",
+                          color: "#4b2e1f",
+                          display: "block",
+                        }}
+                      >
+                        {c.nombre}
+                      </strong>
+
+                      <span style={{ fontSize: "13px", color: "#777" }}>
+                        Cuenta: <code>{c.numero}</code> ·
+                        Rendimiento: {c.tasa}
+                      </span>
+                    </div>
+
+                    <div style={{ textAlign: "right" }}>
+                      <span
+                        style={{
+                          fontSize: "12px",
+                          color: "#888",
+                          display: "block",
+                        }}
+                      >
+                        Saldo disponible
+                      </span>
+
+                      <strong
+                        style={{
+                          fontSize: "18px",
+                          color: "#16a34a",
+                        }}
+                      >
+                        ${formatoDinero(c.saldo)} MXN
+                      </strong>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
           </div>
-        )}
 
-      </div>
+          <div className="prc-information">
+            <div className="prc-information-icon">
+              <CalendarDays size={21} />
+            </div>
 
-      {/* INFORMACIÓN ADICIONAL */}
-      <div className="prc-information">
-        <div className="prc-information-icon">
-          <CalendarDays size={21} />
-        </div>
+            <div>
+              <strong>Información de tus productos</strong>
 
-        <div>
-          <strong>Información de tus productos</strong>
+              <p>
+                Las solicitudes aprobadas todavía requieren el proceso
+                de desembolso para convertirse en préstamos contratados.
+              </p>
+            </div>
 
-          <p>
-            Los saldos y rendimientos se actualizan de forma instantánea conforme a los movimientos de la cooperativa.
-          </p>
-        </div>
-
-        <ChevronRight size={19} />
-      </div>
-
+            <ChevronRight size={19} />
+          </div>
+        </>
+      )}
     </section>
   );
 }

@@ -1,36 +1,71 @@
 
+/* =========================================
+   CONTENEDOR PRINCIPAL
+========================================= */
+
 .registrar-cliente {
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 22px;
 }
 
+/* =========================================
+   ENCABEZADO
+========================================= */
+
 .registrar-heading {
   display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.registrar-heading > div {
+  display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 17px;
+  gap: 5px;
 }
 
 .registrar-heading h1 {
-  margin: 7px 0 5px;
-  color: #252525;
+  margin: 0;
+  color: #343b35;
   font-size: 25px;
   font-weight: 800;
 }
 
 .registrar-heading p {
   margin: 0;
-  color: #858585;
-  font-size: 13px;
+  color: #929a93;
+  font-size: 12px;
 }
 
 .registrar-eyebrow {
-  color: #e87924;
+  color: #f47b24;
   font-size: 10px;
   font-weight: 800;
-  letter-spacing: 1.3px;
+  letter-spacing: 1.2px;
 }
+
+/* =========================================
+   MENSAJE DE ERROR
+========================================= */
+
+.registrar-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  color: #991b1b;
+  background: #fee2e2;
+  border: 1px solid #fecaca;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* =========================================
+   FORMULARIO
+========================================= */
 
 .registrar-form {
   display: flex;
@@ -39,8 +74,14 @@
 }
 
 .registrar-card {
+  width: 100%;
+  min-width: 0;
   padding: 23px;
 }
+
+/* =========================================
+   ENCABEZADOS DE SECCIÓN
+========================================= */
 
 .registrar-card-heading {
   display: flex;
@@ -49,35 +90,54 @@
   margin-bottom: 23px;
 }
 
-.registrar-icon {
+.registrar-card-heading > div:last-child {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 42px;
-  height: 42px;
-  flex-shrink: 0;
-  border-radius: 12px;
-  color: #e87924;
-  background: #fff0e5;
-}
-
-.registrar-icon.green {
-  color: #1f9d6b;
-  background: #e8f7ef;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .registrar-card-heading h2 {
-  margin: 0 0 5px;
-  color: #292929;
-  font-size: 15px;
-  font-weight: 750;
+  margin: 0;
+  color: #343b35;
+  font-size: 14px;
+  font-weight: 800;
 }
 
 .registrar-card-heading p {
   margin: 0;
-  color: #8b8b8b;
-  font-size: 12px;
+  color: #929a93;
+  font-size: 10px;
 }
+
+/* =========================================
+   ICONOS
+========================================= */
+
+.registrar-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 42px;
+  height: 42px;
+  color: #f47b24;
+  background: #fff0e4;
+  border-radius: 12px;
+}
+
+.registrar-icon.green {
+  color: #1f9d6b;
+  background: #e7f6ee;
+}
+
+.registrar-icon-lock {
+  color: #8a6047;
+  background: #f4ece6;
+}
+
+/* =========================================
+   DISTRIBUCIÓN DE CAMPOS
+========================================= */
 
 .registrar-fields {
   display: grid;
@@ -96,26 +156,41 @@
   grid-column: 1 / -1;
 }
 
+/* =========================================
+   ETIQUETAS
+========================================= */
+
 .registrar-field label {
-  color: #454545;
-  font-size: 12px;
+  color: #414941;
+  font-size: 11px;
   font-weight: 700;
 }
 
+/* =========================================
+   INPUTS Y SELECTS
+========================================= */
+
 .registrar-field input,
-.registrar-field select,
-.registrar-field textarea {
+.registrar-field textarea,
+.registrar-field select {
   width: 100%;
-  min-height: 43px;
-  padding: 11px 13px;
-  border: 1px solid #e6e9e7;
+  min-width: 0;
+  padding: 12px 13px;
+  color: #343b35;
+  background: #fafbfa;
+  border: 1px solid #e8ece8;
   border-radius: 9px;
   outline: none;
-  background: #fbfcfb;
-  color: #333;
   font-family: inherit;
-  font-size: 12px;
-  transition: border-color 0.2s, box-shadow 0.2s;
+  font-size: 11px;
+  transition: border-color 0.2s, box-shadow 0.2s,
+    background 0.2s;
+  box-sizing: border-box;
+}
+
+.registrar-field input,
+.registrar-field select {
+  height: 43px;
 }
 
 .registrar-field textarea {
@@ -123,86 +198,149 @@
   min-height: 85px;
 }
 
-.registrar-field input:focus,
-.registrar-field select:focus,
-.registrar-field textarea:focus {
-  border-color: #f39a55;
-  box-shadow: 0 0 0 3px rgba(243, 154, 85, 0.12);
-}
-
 .registrar-field input::placeholder,
 .registrar-field textarea::placeholder {
-  color: #b2b7b4;
+  color: #aab0aa;
 }
 
-.registrar-documents {
+.registrar-field input:focus,
+.registrar-field textarea:focus,
+.registrar-field select:focus {
+  background: #fff;
+  border-color: #1f9d6b;
+  box-shadow: 0 0 0 3px rgba(31, 157, 107, 0.09);
+}
+
+/* =========================================
+   CONTRASEÑAS
+========================================= */
+
+.registrar-password-wrapper {
+  position: relative;
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+.registrar-password-wrapper input {
+  padding-right: 45px;
+}
+
+.registrar-password-toggle {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: #929a93;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: color 0.2s, background 0.2s;
+}
+
+.registrar-password-toggle:hover {
+  color: #1f9d6b;
+  background: #e7f6ee;
+}
+
+.registrar-field-hint {
+  color: #929a93;
+  font-size: 10px;
+}
+
+.registrar-password-match {
+  color: #1f9d6b;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.registrar-password-error {
+  color: #dc5555;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* =========================================
+   DOCUMENTACIÓN
+========================================= */
+
+.registrar-documents {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .registrar-document {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 15px;
-  padding: 16px 0;
-  border-bottom: 1px solid #eff1ef;
-}
-
-.registrar-document:first-child {
-  padding-top: 0;
-}
-
-.registrar-document:last-child {
-  padding-bottom: 0;
-  border-bottom: none;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  background: #fafbfa;
+  border: 1px solid #edf0ed;
+  border-radius: 11px;
 }
 
 .registrar-document-info {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
   min-width: 0;
-}
-
-.registrar-document-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 38px;
-  height: 38px;
-  flex-shrink: 0;
-  border-radius: 10px;
-  color: #a16b42;
-  background: #f7f1eb;
 }
 
 .registrar-document-info > div:last-child {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
 .registrar-document-info strong {
-  color: #393939;
-  font-size: 12px;
+  color: #414941;
+  font-size: 10px;
+  font-weight: 700;
 }
 
 .registrar-document-info span {
-  color: #929292;
-  font-size: 11px;
+  color: #929a93;
+  font-size: 9px;
+}
+
+.registrar-document-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 37px;
+  height: 37px;
+  color: #b77943;
+  background: #f7eee6;
+  border-radius: 9px;
 }
 
 .registrar-file-name {
-  color: #1f9d6b;
-  font-size: 11px;
   overflow-wrap: anywhere;
+  color: #1f9d6b;
+  font-size: 9px;
+  font-weight: 600;
 }
+
+/* =========================================
+   BOTONES DE DOCUMENTOS
+========================================= */
 
 .registrar-document-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-shrink: 0;
 }
 
@@ -210,20 +348,19 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 9px 12px;
-  border: 1px solid #f1d3bd;
-  border-radius: 8px;
-  color: #d66b20;
-  background: #fffaf6;
-  font-size: 11px;
+  gap: 6px;
+  padding: 8px 11px;
+  color: #1f9d6b;
+  background: #e7f6ee;
+  border-radius: 7px;
+  font-size: 9px;
   font-weight: 700;
   cursor: pointer;
   transition: background 0.2s;
 }
 
 .registrar-upload:hover {
-  background: #fff0e5;
+  background: #d5efdf;
 }
 
 .registrar-upload input {
@@ -234,35 +371,65 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: none;
-  border-radius: 8px;
-  color: #bd4a4a;
+  width: 29px;
+  height: 29px;
+  color: #dc5555;
   background: #fff0f0;
+  border: none;
+  border-radius: 7px;
   cursor: pointer;
 }
+
+/* =========================================
+   ACCIONES DEL FORMULARIO
+========================================= */
 
 .registrar-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
-  padding-bottom: 10px;
+  align-items: center;
+  gap: 11px;
+  padding-top: 5px;
 }
 
-.registrar-actions .es-btn {
-  min-height: 42px;
+.registrar-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
 
-/* Responsive */
-@media (max-width: 650px) {
+.registrar-actions button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* =========================================
+   RESPONSIVE
+========================================= */
+
+@media (max-width: 850px) {
+  .registrar-documents {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 620px) {
+  .registrar-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .registrar-heading h1 {
+    font-size: 21px;
+  }
+
   .registrar-card {
     padding: 17px;
   }
 
   .registrar-fields {
     grid-template-columns: 1fr;
-    gap: 15px;
   }
 
   .registrar-field-full {
@@ -271,20 +438,17 @@
 
   .registrar-document {
     align-items: flex-start;
-    flex-direction: column;
   }
 
   .registrar-document-actions {
-    width: 100%;
-    justify-content: flex-end;
+    flex-direction: column;
   }
 
   .registrar-actions {
     flex-direction: column-reverse;
   }
 
-  .registrar-actions .es-btn {
+  .registrar-actions button {
     width: 100%;
-    justify-content: center;
   }
 }

@@ -1,63 +1,127 @@
-export type Rol = 'cliente' | 'supervisor' | 'canalizacion' | 'ejecutivo' | 'cajero' | 'recepcion' | 'admin';
+
+export type Rol =
+  | 'cliente'
+  | 'supervisor'
+  | 'canalizacion'
+  | 'ejecutivo'
+  | 'cajero'
+  | 'recepcion'
+  | 'admin';
 
 export type Usuario = {
   correo: string;
-  contrasena?: string;
   rol: Rol;
   nombre?: string;
   token?: string;
   id?: string;
+  customerId?: string;
+  employeeId?: string;
 };
 
 const CLAVE_SESION = 'banuat_sesion';
 
+const BASE_API_HOST = 'http://localhost:3001';
+
+/**
+ * Inicia sesión exclusivamente mediante el servidor.
+ * No existen usuarios ni contraseñas locales de contingencia.
+ */
 export async function iniciarSesion(
   correo: string,
   contrasena: string
-): Promise<{ ok: boolean; usuario?: Usuario; error?: string; status?: number }> {
+): Promise<{
+  ok: boolean;
+  usuario?: Usuario;
+  error?: string;
+  status?: number;
+}> {
   const email = correo.trim().toLowerCase();
 
   try {
-    const res = await fetch('http://localhost:3001/api/auth/login', {
+    const res = await fetch(`${BASE_API_HOST}/api/auth/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ correo: email, contrasena })
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        correo: email,
+        contrasena
+      })
     });
 
     const data = await res.json().catch(() => ({}));
 
     if (!res.ok) {
-      if (res.status === 429) {
-        return {
-          ok: false,
-          status: 429,
-          error: data.error || 'Cuenta bloqueada temporalmente por seguridad. Intenta en 15 minutos.'
-        };
-      }
       return {
         ok: false,
         status: res.status,
-        error: data.error || 'Correo o contraseña incorrectos.'
+        error:
+          res.status === 429
+            ? data.error ||
+              'Cuenta bloqueada temporalmente por seguridad. Intenta más tarde.'
+            : data.error || 'Correo o contraseña incorrectos.'
       };
     }
 
-    let rolNormalizado: Rol = 'ejecutivo';
+    // Normalizar el rol recibido desde el servidor.
     const rolRaw = String(data.rol || '').toUpperCase();
-    if (rolRaw === 'ADMIN' || rolRaw === 'ADMINISTRADOR') rolNormalizado = 'admin';
-    else if (rolRaw === 'SUPERVISOR') rolNormalizado = 'supervisor';
-    else if (rolRaw === 'CANALIZACION' || rolRaw === 'ROUTING' || rolRaw === 'RECEPCION') rolNormalizado = 'recepcion';
-    else if (rolRaw === 'CLIENTE' || rolRaw === 'CUSTOMER' || rolRaw === 'SOCIO') rolNormalizado = 'cliente';
-    else if (rolRaw === 'CAJERO' || rolRaw === 'CASHIER') rolNormalizado = 'cajero';
-    else if (rolRaw === 'EJECUTIVO' || rolRaw === 'EXECUTIVE') rolNormalizado = 'ejecutivo';
 
-    const usuario: Usuario = {
-      id: data.id ? String(data.id) : undefined,
-      correo: data.correo || email,
-      rol: rolNormalizado,
-      nombre: data.nombre || 'Personal BANUAT'
+    const roles: Record<string, Rol> = {
+      ADMIN: 'admin',
+      ADMINISTRADOR: 'admin',
+      SUPERVISOR: 'supervisor',
+      CANALIZACION: 'canalizacion',
+      ROUTING: 'canalizacion',
+      RECEPCION: 'recepcion',
+      CLIENTE: 'cliente',
+      CUSTOMER: 'cliente',
+      SOCIO: 'cliente',
+      CAJERO: 'cajero',
+      CASHIER: 'cajero',
+      EJECUTIVO: 'ejecutivo',
+      EXECUTIVE: 'ejecutivo'
     };
 
-    localStorage.setItem(CLAVE_SESION, JSON.stringify(usuario));
+    const rolNormalizado = roles[rolRaw];
+
+    // No permitir iniciar sesión con un rol desconocido.
+    if (!rolNormalizado) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'El usuario no tiene un rol válido asignado.'
+      };
+    }
+
+    const usuario: Usuario = {
+      id: data.id != null ? String(data.id) : undefined,
+      customerId:
+        data.customer_id != null
+          ? String(data.customer_id)
+          : undefined,
+      employeeId:
+        data.employee_id != null
+          ? String(data.employee_id)
+          : undefined,
+      correo: data.correo || email,
+      rol: rolNormalizado,
+      nombre: data.nombre || 'Usuario BANUAT',
+      token: data.token || undefined
+    };
+
+    // Un cliente debe tener una relación real con customers.
+    if (rolNormalizado === 'cliente' && !usuario.customerId) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'La cuenta no está vinculada a un cliente registrado.'
+      };
+    }
+
+    localStorage.setItem(
+      CLAVE_SESION,
+      JSON.stringify(usuario)
+    );
 
     return {
       ok: true,
@@ -65,86 +129,71 @@ export async function iniciarSesion(
       usuario
     };
   } catch (error) {
-    console.warn('Backend no disponible para login, intentando autenticación local de contingencia:', error);
-    if (email === 'admin@banuat.local' && contrasena === 'Admin123!') {
-      const u: Usuario = { correo: email, rol: 'admin', nombre: 'Andrea Villarreal' };
-      localStorage.setItem(CLAVE_SESION, JSON.stringify(u));
-      return { ok: true, usuario: u };
-    }
-    if (email === 'supervisor@banuat.local' && contrasena === 'Banuat123!') {
-      const u: Usuario = { correo: email, rol: 'supervisor', nombre: 'Carlos Ramírez' };
-      localStorage.setItem(CLAVE_SESION, JSON.stringify(u));
-      return { ok: true, usuario: u };
-    }
-    if (email === 'ejecutivo@banuat.local' && contrasena === 'Ejecutivo123!') {
-      const u: Usuario = { correo: email, rol: 'ejecutivo', nombre: 'Laura Mendoza' };
-      localStorage.setItem(CLAVE_SESION, JSON.stringify(u));
-      return { ok: true, usuario: u };
-    }
-    if (
-      (email === 'canalizacion@banuat.local' && contrasena === 'Canalizacion123!') ||
-      (email === 'recepcion@banuat.local' && contrasena === 'Recepcion123!') ||
-      (email === 'recepcion2@banuat.local' && contrasena === 'Recepcion123!')
-    ) {
-      const u: Usuario = { correo: email, rol: 'recepcion', nombre: email.includes('2') ? 'Lucía Morales' : 'Sofía Navarro' };
-      localStorage.setItem(CLAVE_SESION, JSON.stringify(u));
-      return { ok: true, usuario: u };
-    }
-    if (
-      (email === 'cajero@banuat.local' && contrasena === 'Cajero123!') ||
-      (email === 'cajero2@banuat.local' && contrasena === 'Cajero123!')
-    ) {
-      const u: Usuario = { correo: email, rol: 'cajero', nombre: email.includes('2') ? 'Elena Vázquez' : 'Marcos Delgado' };
-      localStorage.setItem(CLAVE_SESION, JSON.stringify(u));
-      return { ok: true, usuario: u };
-    }
-    if (
-      (email === 'ejecutivo@banuat.local' && contrasena === 'Ejecutivo123!') ||
-      (email === 'ejecutivo2@banuat.local' && contrasena === 'Ejecutivo123!')
-    ) {
-      const u: Usuario = { correo: email, rol: 'ejecutivo', nombre: email.includes('2') ? 'Roberto Salazar' : 'Laura Mendoza' };
-      localStorage.setItem(CLAVE_SESION, JSON.stringify(u));
-      return { ok: true, usuario: u };
-    }
-    if (
-      (email === 'cliente@banuat.local' && contrasena === 'Cliente123!') ||
-      (email === 'socio.maria@banuat.local' && contrasena === 'Cliente123!')
-    ) {
-      const u: Usuario = { correo: email, rol: 'cliente', nombre: email.includes('maria') ? 'María Gómez' : 'Juan Pérez' };
-      localStorage.setItem(CLAVE_SESION, JSON.stringify(u));
-      return { ok: true, usuario: u };
-    }
+    console.error('Error al conectar con el servidor de autenticación:', error);
+
     return {
       ok: false,
-      error: 'No fue posible conectar con el servidor de autenticación.'
+      error: 'No fue posible conectar con el servidor. Verifica que el backend esté iniciado.'
     };
   }
 }
 
+/**
+ * Recupera la sesión almacenada.
+ */
 export function getSesionActual(): Usuario | null {
   try {
     const raw = localStorage.getItem(CLAVE_SESION);
-    return raw ? JSON.parse(raw) : null;
+
+    if (!raw) return null;
+
+    return JSON.parse(raw) as Usuario;
   } catch {
     return null;
   }
 }
 
-const BASE_API_HOST = 'http://localhost:3001';
-
+/**
+ * Construye las URL del backend.
+ */
 export function getApiUrl(url: string): string {
   if (url.startsWith('http://') || url.startsWith('https://')) {
     return url;
   }
+
   const clean = url.startsWith('/') ? url : `/${url}`;
+
   return `${BASE_API_HOST}${clean}`;
 }
 
-export function fetchSocio(url: string, init?: RequestInit): Promise<Response> {
+/**
+ * Realiza peticiones relacionadas con el portal del cliente.
+ */
+export function fetchSocio(
+  url: string,
+  init?: RequestInit
+): Promise<Response> {
   const sesion = getSesionActual();
+
   const headers = new Headers(init?.headers || {});
+
+  if (sesion?.rol === 'cliente' && sesion.customerId) {
+    headers.set('x-customer-id', sesion.customerId);
+  }
+
   if (sesion?.correo) {
     headers.set('x-customer-email', sesion.correo);
   }
-  return fetch(getApiUrl(url), { ...init, headers });
+
+  return fetch(getApiUrl(url), {
+    ...init,
+    headers
+  });
+}
+
+/**
+ * Cierra la sesión actual.
+ */
+export function cerrarSesion(): void {
+  localStorage.removeItem(CLAVE_SESION);
 }

@@ -1247,6 +1247,8 @@ enum loans_status {
 
 enum customers_status {
   ACTIVE
+  PENDING
+  REJECTED
   INACTIVE
   BLOCKED
 }
