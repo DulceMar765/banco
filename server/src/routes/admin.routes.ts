@@ -1,17 +1,25 @@
 
 import { Router, Request, Response } from 'express';
+import bcrypt from 'bcryptjs';
+
 import { prisma } from '../lib/prisma.js';
 import { serializeData } from '../utils/serializer.js';
 import { PROJECT_PARAMETERS } from '../config/parameters.js';
 
 export const adminRouter = Router();
 
-// Configuración institucional y preferencias dinámicas respaldadas por branches + estado en servidor
+/* =========================================================
+   CONFIGURACIÓN INSTITUCIONAL
+   Nota: estos datos permanecen en memoria mientras el
+   servidor está encendido. No son persistentes en MySQL.
+========================================================= */
+
 let configInstitucionalExtra = {
   nombreComercial: 'BANUAT · Cooperativa Financiera',
   correoInstitucional: 'contacto@banuat.local',
-  descripcion: 'Plataforma Integral de Gestión Bancaria y Cooperativa Financiera orientada al ahorro, inversión y crédito social.',
-  moneda: PROJECT_PARAMETERS.CURRENCY.DEFAULT || 'MXN',
+  descripcion:
+    'Plataforma Integral de Gestión Bancaria y Cooperativa Financiera orientada al ahorro, inversión y crédito social.',
+  moneda: String(PROJECT_PARAMETERS.CURRENCY.DEFAULT || 'MXN'),
   formatoFecha: 'dd/mm/yyyy',
   zonaHoraria: 'America/Mexico_City',
   temaVisual: 'claro',
@@ -20,20 +28,24 @@ let configInstitucionalExtra = {
     solicitudesPrestamos: true,
     registrosClientes: true,
     actividadPersonal: true,
-    promocionesBeneficios: true,
+    promocionesBeneficios: true
   },
   seguridad: {
     maxIntentosLogin: PROJECT_PARAMETERS.SECURITY.MAX_LOGIN_ATTEMPTS,
     bloqueoMinutos: PROJECT_PARAMETERS.SECURITY.ACCOUNT_LOCK_MINUTES,
-    sesionInactivaMinutos: 30,
+    sesionInactivaMinutos: 30
   },
   disponibilidadCatalogos: {
     Recepción: true,
     Escritorio: true,
     Clientes: true,
-    Supervisor: true,
+    Supervisor: true
   }
 };
+
+/* =========================================================
+   CONSTANTES Y UTILIDADES
+========================================================= */
 
 const nombresEntidades: Record<string, string> = {
   customers: 'cliente',
@@ -41,11 +53,14 @@ const nombresEntidades: Record<string, string> = {
   loan_applications: 'solicitud de préstamo',
   loans: 'préstamo',
   financial_transactions: 'operación financiera',
+  financial_products: 'producto financiero',
   loyalty_catalog_items: 'catálogo de recompensas',
   catalog_seasons: 'temporada de catálogo',
   employees: 'trabajador',
   collection_cases: 'caso de cobranza',
-  promotions: 'promoción'
+  promotions: 'promoción',
+  customer_notifications: 'notificación',
+  system_configuration: 'configuración institucional'
 };
 
 const nombresAcciones: Record<string, string> = {
@@ -56,13 +71,66 @@ const nombresAcciones: Record<string, string> = {
   REJECT: 'Se rechazó'
 };
 
+const puestos: Record<
+  string,
+  { jobTitle: string; roleCode: string; roleName: string }
+> = {
+  supervisor: {
+    jobTitle: 'SUPERVISOR',
+    roleCode: 'SUPERVISOR',
+    roleName: 'Supervisor'
+  },
+  escritorio: {
+    jobTitle: 'EJECUTIVO',
+    roleCode: 'EJECUTIVO',
+    roleName: 'Ejecutivo'
+  },
+  ejecutivo: {
+    jobTitle: 'EJECUTIVO',
+    roleCode: 'EJECUTIVO',
+    roleName: 'Ejecutivo'
+  },
+  cajero: {
+    jobTitle: 'CAJERO',
+    roleCode: 'CAJERO',
+    roleName: 'Cajero'
+  },
+  recepcion: {
+    jobTitle: 'RECEPCION',
+    roleCode: 'RECEPCION',
+    roleName: 'Recepción'
+  },
+  admin: {
+    jobTitle: 'ADMINISTRADOR',
+    roleCode: 'ADMIN',
+    roleName: 'Administrador'
+  },
+  administrador: {
+    jobTitle: 'ADMINISTRADOR',
+    roleCode: 'ADMIN',
+    roleName: 'Administrador'
+  }
+};
+
+function esIdValido(id: unknown): id is string {
+  return (
+    typeof id === 'string' &&
+    /^\d+$/.test(id) &&
+    BigInt(id) > BigInt(0)
+  );
+}
+
 function valorTexto(data: unknown, keys: string[]) {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return '';
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return '';
+  }
 
   const record = data as Record<string, unknown>;
+
   const key = keys.find(
     (candidate) =>
-      typeof record[candidate] === 'string' && record[candidate]
+      typeof record[candidate] === 'string' &&
+      Boolean(record[candidate])
   );
 
   return key ? String(record[key]) : '';
@@ -74,14 +142,18 @@ function describirAuditoria(
   entityPk: string,
   data: unknown
 ) {
-  const entidad = nombresEntidades[entityName] || 'registro administrativo';
+  const entidad =
+    nombresEntidades[entityName] || 'registro administrativo';
+
   const accion = nombresAcciones[action] || 'Se modificó';
+
   const nombre = valorTexto(data, [
     'name',
     'nombre',
     'customerName',
     'employeeName',
-    'code'
+    'code',
+    'title'
   ]);
 
   const referencia = nombre
@@ -106,6 +178,59 @@ function describirTransaccion(transactionType: string) {
   return nombres[transactionType] || 'Operación financiera';
 }
 
+function fechaValida(value: unknown): Date | null {
+  if (typeof value !== 'string' && !(value instanceof Date)) {
+    return null;
+  }
+
+  const fecha = new Date(value);
+
+  return Number.isNaN(fecha.getTime()) ? null : fecha;
+}
+
+function numeroValido(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') {
+    return null;
+  }
+
+  const numero = Number(value);
+
+  return Number.isFinite(numero) ? numero : null;
+}
+
+function nombreCompleto(
+  firstName?: string | null,
+  paternalSurname?: string | null,
+  maternalSurname?: string | null
+) {
+  return [firstName, paternalSurname, maternalSurname]
+    .filter(Boolean)
+    .join(' ');
+}
+
+function estadoClienteUI(status: string, tieneCuenta: boolean) {
+  if (status === 'REJECTED') return 'Rechazado';
+  if (status === 'BLOCKED') return 'Suspendido';
+  if (status === 'PENDING' || status === 'INACTIVE') {
+    return 'Pendiente';
+  }
+
+  if (status === 'ACTIVE' && !tieneCuenta) {
+    return 'Pendiente';
+  }
+
+  return 'Activo';
+}
+
+/**
+ * La tabla audit_logs exige connection_id.
+ *
+ * No se utiliza un ID inventado. Configura AUDIT_CONNECTION_ID
+ * en .env únicamente después de verificar que corresponde a
+ * una conexión válida en tu base de datos.
+ *
+ * La auditoría nunca debe impedir una operación administrativa.
+ */
 async function registrarAuditoriaAdmin(
   entityName: string,
   entityPk: string,
@@ -114,35 +239,107 @@ async function registrarAuditoriaAdmin(
   oldData: any = null
 ) {
   try {
-    const adminUser = await prisma.app_users.findFirst({
-      where: {
-        OR: [
-          { email: 'admin@banuat.local' },
-          { email: 'supervisor@banuat.local' }
-        ]
-      }
-    });
+    const connectionId = process.env.AUDIT_CONNECTION_ID;
+
+    if (!connectionId || !/^\d+$/.test(connectionId)) {
+      console.warn(
+        'Auditoría omitida: configura AUDIT_CONNECTION_ID con un ID válido.'
+      );
+      return;
+    }
 
     await prisma.audit_logs.create({
       data: {
-        actor_user_id: adminUser?.id ?? null,
+        actor_user_id: null,
         entity_name: entityName,
-        entity_pk: entityPk,
+        entity_pk: String(entityPk),
         action,
         old_data: oldData ?? undefined,
-        new_data: newData,
-        connection_id: BigInt(1)
+        new_data: newData ?? undefined,
+        connection_id: BigInt(connectionId)
       }
     });
-  } catch (err) {
-    console.warn('Error no crítico al guardar audit_log admin:', err);
+  } catch (error) {
+    console.warn(
+      'Error no crítico al guardar audit_log:',
+      error
+    );
   }
 }
 
 /**
- * GET /api/admin/resumen
- * Indicadores generales, personal conectado y actividad reciente.
+ * Genera un username disponible.
  */
+async function generarUsernameDisponible(email: string) {
+  const base = email
+    .split('@')[0]
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '')
+    .slice(0, 35) || 'usuario';
+
+  let username = base;
+  let consecutivo = 1;
+
+  while (
+    await prisma.app_users.findUnique({
+      where: { username }
+    })
+  ) {
+    username = `${base}_${consecutivo}`;
+    consecutivo++;
+  }
+
+  return username;
+}
+
+/**
+ * Obtiene un número de empleado a partir del último registro.
+ */
+async function generarNumeroEmpleado(tx: any) {
+  const ultimo = await tx.employees.findFirst({
+    orderBy: { id: 'desc' },
+    select: { employee_number: true }
+  });
+
+  const coincidencia = ultimo?.employee_number?.match(/EMP-(\d+)/);
+
+  const siguiente = coincidencia
+    ? Number(coincidencia[1]) + 1
+    : 1;
+
+  return `EMP-${String(siguiente).padStart(3, '0')}`;
+}
+
+/**
+ * Genera códigos únicos para productos y catálogos.
+ */
+async function generarCodigoUnico(
+  prefijo: string,
+  modelo: 'producto' | 'catalogo'
+) {
+  for (let intento = 0; intento < 10; intento++) {
+    const codigo = `${prefijo}-${Date.now()}-${intento}`;
+
+    const existe =
+      modelo === 'producto'
+        ? await prisma.financial_products.findUnique({
+            where: { code: codigo }
+          })
+        : await prisma.loyalty_catalog_items.findUnique({
+            where: { code: codigo }
+          });
+
+    if (!existe) return codigo;
+  }
+
+  throw new Error('No fue posible generar un código único.');
+}
+
+/* =========================================================
+   RESUMEN
+   GET /api/admin/resumen
+========================================================= */
+
 adminRouter.get('/resumen', async (_req: Request, res: Response) => {
   try {
     const [
@@ -150,7 +347,8 @@ adminRouter.get('/resumen', async (_req: Request, res: Response) => {
       solicitudesPendientes,
       empleadosActivos,
       ultimosLogs,
-      ultimasTx
+      ultimasTx,
+      altasPendientes
     ] = await Promise.all([
       prisma.customers.count(),
 
@@ -186,44 +384,50 @@ adminRouter.get('/resumen', async (_req: Request, res: Response) => {
         orderBy: { created_at: 'desc' },
         take: 6,
         include: { customers: true }
+      }),
+
+      prisma.customers.count({
+        where: {
+          OR: [
+            { status: { in: ['PENDING', 'INACTIVE'] } },
+            {
+              status: 'ACTIVE',
+              accounts: { none: {} }
+            }
+          ]
+        }
       })
     ]);
 
-    // Solo se consideran pendientes los registros que realmente esperan aprobación.
-    const altasPendientes = await prisma.customers.count({
-      where: {
-        OR: [
-          { status: { in: ['PENDING', 'INACTIVE'] } },
-          {
-            status: 'ACTIVE',
-            accounts: { none: {} }
-          }
-        ]
-      }
-    });
-
     const personalConectado = empleadosActivos.map((emp) => {
+      const usuario = emp.app_users;
+
       const rolObj =
-        emp.app_users
-          ?.app_user_roles_app_user_roles_user_idToapp_users?.[0]?.roles;
+        usuario
+          ?.app_user_roles_app_user_roles_user_idToapp_users?.[0]
+          ?.roles;
+
+      const conectado = Boolean(
+        usuario?.last_login_at &&
+        Date.now() - usuario.last_login_at.getTime() <
+          30 * 60 * 1000
+      );
 
       return {
         id: emp.id.toString(),
         numeroEmpleado: emp.employee_number,
-        nombre: [
+        nombre: nombreCompleto(
           emp.first_name,
           emp.paternal_surname,
           emp.maternal_surname
-        ].filter(Boolean).join(' '),
+        ),
         puesto: emp.job_title || rolObj?.name || 'Personal Operativo',
-        correo:
-          emp.app_users?.email ||
-          `${emp.employee_number.toLowerCase()}@banuat.local`,
+        correo: usuario?.email || '',
         sucursal: emp.branches?.name || 'Sucursal Matriz Centro',
-        ultimoAcceso: emp.app_users?.last_login_at
-          ? emp.app_users.last_login_at.toLocaleString('es-MX')
-          : 'Sesión activa hoy',
-        estado: 'En línea'
+        ultimoAcceso: usuario?.last_login_at
+          ? usuario.last_login_at.toLocaleString('es-MX')
+          : 'Sin registro de acceso',
+        estado: conectado ? 'En línea' : 'Activo'
       };
     });
 
@@ -256,7 +460,10 @@ adminRouter.get('/resumen', async (_req: Request, res: Response) => {
       titulo: describirTransaccion(tx.transaction_type),
       detalle: `${
         tx.customers
-          ? `${tx.customers.first_name} ${tx.customers.paternal_surname}`
+          ? nombreCompleto(
+              tx.customers.first_name,
+              tx.customers.paternal_surname
+            )
           : 'Socio'
       } · $${Number(tx.amount).toLocaleString('es-MX', {
         minimumFractionDigits: 2
@@ -270,21 +477,31 @@ adminRouter.get('/resumen', async (_req: Request, res: Response) => {
           clientesRegistrados: totalClientes,
           altasPendientes,
           solicitudesPendientes,
-          personalConectado: personalConectado.length
+          personalConectado: personalConectado.filter(
+            (p) => p.estado === 'En línea'
+          ).length
         },
         personalConectado,
-        actividadReciente: [...actividadLogs, ...actividadTx].slice(0, 10)
+        actividadReciente: [...actividadLogs, ...actividadTx]
+          .sort(
+            (a, b) =>
+              new Date(b.fecha).getTime() -
+              new Date(a.fecha).getTime()
+          )
+          .slice(0, 10)
       })
     );
   } catch (error: any) {
+    console.error('Error en resumen administrativo:', error);
     res.status(500).json({ error: error.message });
   }
 });
 
-/**
- * GET /api/admin/clientes
- * Datos completos de clientes, solicitudes de alta y expedientes digitales.
- */
+/* =========================================================
+   CLIENTES
+   GET /api/admin/clientes
+========================================================= */
+
 adminRouter.get('/clientes', async (_req: Request, res: Response) => {
   try {
     const clientes = await prisma.customers.findMany({
@@ -312,28 +529,15 @@ adminRouter.get('/clientes', async (_req: Request, res: Response) => {
         id: d.id.toString(),
         tipo: d.document_type,
         uri: d.storage_uri,
-        hash: d.sha256_hash || 'SHA256-VERIFIED',
+        hash: d.sha256_hash || '',
         estado: d.status,
         fecha: d.uploaded_at.toISOString().split('T')[0]
       }));
 
-      let estadoUI:
-        | 'Activo'
-        | 'Pendiente'
-        | 'Rechazado'
-        | 'Suspendido' = 'Activo';
-
-      const status: string = c.status;
-
-      if (status === 'PENDING' || status === 'INACTIVE') {
-        estadoUI = 'Pendiente';
-      } else if (status === 'REJECTED') {
-        estadoUI = 'Rechazado';
-      } else if (status === 'BLOCKED') {
-        estadoUI = 'Suspendido';
-      } else if (c.accounts.length === 0) {
-        estadoUI = 'Pendiente';
-      }
+      const estado = estadoClienteUI(
+        c.status,
+        c.accounts.length > 0
+      );
 
       const ingresoRecord = c.customer_income_records[0];
 
@@ -355,704 +559,719 @@ adminRouter.get('/clientes', async (_req: Request, res: Response) => {
         puntos: Number(c.loyalty_accounts?.points_balance || 0),
         ingresoMensual: Number(ingresoRecord?.monthly_amount || 0),
         egresoMensual: 0,
-        estado: estadoUI,
+        estado,
         statusRaw: c.status,
         fechaAlta: c.created_at.toISOString().split('T')[0],
         documentos: docs
       };
     });
 
-    const total = mapeados.length;
-    const activos = mapeados.filter(
-      (c) => c.estado === 'Activo'
-    ).length;
-    const pendientes = mapeados.filter(
-      (c) => c.estado === 'Pendiente'
-    ).length;
-    const revisadas = total - pendientes;
-
     res.json(
       serializeData({
         resumen: {
-          total,
-          activos,
-          pendientes,
-          revisadas
+          total: mapeados.length,
+          activos: mapeados.filter((c) => c.estado === 'Activo').length,
+          pendientes: mapeados.filter(
+            (c) => c.estado === 'Pendiente'
+          ).length,
+          revisadas: mapeados.filter(
+            (c) => c.estado !== 'Pendiente'
+          ).length
         },
         clientes: mapeados
       })
     );
   } catch (error: any) {
+    console.error('Error al consultar clientes:', error);
     res.status(500).json({ error: error.message });
   }
 });
 
-/**
- * PATCH /api/admin/clientes/:id/estado
- *
- * Activa, deja pendiente, rechaza o suspende un cliente.
- *
- * Activo:
- *   customers.status = ACTIVE
- *   app_users.is_enabled = true
- *
- * Pendiente:
- *   customers.status = PENDING
- *   app_users.is_enabled = false
- *
- * Rechazado:
- *   customers.status = REJECTED
- *   app_users.is_enabled = false
- *
- * Suspendido:
- *   customers.status = BLOCKED
- *   app_users.is_enabled = false
- */
-adminRouter.patch('/clientes/:id/estado', async (req: Request, res: Response) => {
-  try {
-    const customerId = BigInt(req.params.id);
-    const { estado } = req.body;
+/* =========================================================
+   CAMBIAR ESTADO DE CLIENTE
+   PATCH /api/admin/clientes/:id/estado
+========================================================= */
 
-    const estadosPermitidos = [
-      'Activo',
-      'Pendiente',
-      'Rechazado',
-      'Suspendido'
-    ];
-
-    if (!estadosPermitidos.includes(estado)) {
-      return res.status(400).json({
-        error: 'Estado no válido. Utiliza Activo, Pendiente, Rechazado o Suspendido.'
-      });
-    }
-
-    const cliente = await prisma.customers.findUnique({
-      where: { id: customerId },
-      include: {
-        accounts: true,
-        loyalty_accounts: true
-      }
-    });
-
-    if (!cliente) {
-      return res.status(404).json({
-        error: 'Cliente no encontrado.'
-      });
-    }
-
-    let nuevoStatus:
-      | 'ACTIVE'
-      | 'PENDING'
-      | 'REJECTED'
-      | 'INACTIVE'
-      | 'BLOCKED';
-
-    switch (estado) {
-      case 'Activo':
-        nuevoStatus = 'ACTIVE';
-        break;
-
-      case 'Pendiente':
-        nuevoStatus = 'PENDING';
-        break;
-
-      case 'Rechazado':
-        nuevoStatus = 'REJECTED';
-        break;
-
-      case 'Suspendido':
-        nuevoStatus = 'BLOCKED';
-        break;
-
-      default:
+adminRouter.patch(
+  '/clientes/:id/estado',
+  async (req: Request, res: Response) => {
+    try {
+      if (!esIdValido(req.params.id)) {
         return res.status(400).json({
-          error: 'Estado no válido.'
+          error: 'Identificador de cliente no válido.'
         });
-    }
+      }
 
-    // La actualización del cliente y su usuario se realiza en una sola transacción.
-    const actualizado = await prisma.$transaction(async (tx) => {
-      const customerActualizado = await tx.customers.update({
+      const customerId = BigInt(req.params.id);
+      const { estado } = req.body;
+
+      const estadosPermitidos = [
+        'Activo',
+        'Pendiente',
+        'Rechazado',
+        'Suspendido'
+      ];
+
+      if (!estadosPermitidos.includes(estado)) {
+        return res.status(400).json({
+          error:
+            'Estado no válido. Utiliza Activo, Pendiente, Rechazado o Suspendido.'
+        });
+      }
+
+      const cliente = await prisma.customers.findUnique({
         where: { id: customerId },
-        data: {
-          status: nuevoStatus
+        include: {
+          accounts: true,
+          loyalty_accounts: true
         }
       });
 
-      // El usuario solo puede iniciar sesión cuando el cliente está ACTIVE.
-      await tx.app_users.updateMany({
-        where: {
-          customer_id: customerId
-        },
-        data: {
-          is_enabled: nuevoStatus === 'ACTIVE'
-        }
-      });
+      if (!cliente) {
+        return res.status(404).json({
+          error: 'Cliente no encontrado.'
+        });
+      }
 
-      // Al aprobar, se genera una cuenta de ahorro si todavía no tiene una.
-      if (
-        nuevoStatus === 'ACTIVE' &&
-        cliente.accounts.length === 0
-      ) {
-        const prodAhorro = await tx.financial_products.findFirst({
-          where: {
-            product_type: 'DEPOSIT_ACCOUNT',
-            is_active: true
+      const mapaEstados: Record<
+        string,
+        'ACTIVE' | 'PENDING' | 'REJECTED' | 'BLOCKED'
+      > = {
+        Activo: 'ACTIVE',
+        Pendiente: 'PENDING',
+        Rechazado: 'REJECTED',
+        Suspendido: 'BLOCKED'
+      };
+
+      const nuevoStatus = mapaEstados[estado];
+
+      const actualizado = await prisma.$transaction(async (tx) => {
+        const customerActualizado = await tx.customers.update({
+          where: { id: customerId },
+          data: { status: nuevoStatus }
+        });
+
+        await tx.app_users.updateMany({
+          where: { customer_id: customerId },
+          data: {
+            is_enabled: nuevoStatus === 'ACTIVE'
           }
         });
 
-        if (prodAhorro) {
-          const numCuenta = `0100${Date.now().toString().slice(-6)}`;
+        if (
+          nuevoStatus === 'ACTIVE' &&
+          cliente.accounts.length === 0
+        ) {
+          const prodAhorro = await tx.financial_products.findFirst({
+            where: {
+              product_type: 'DEPOSIT_ACCOUNT',
+              is_active: true
+            },
+            orderBy: { id: 'asc' }
+          });
 
-          await tx.accounts.create({
+          if (prodAhorro) {
+            const cuentaExistente = await tx.accounts.findFirst({
+              where: { customer_id: customerId }
+            });
+
+            if (!cuentaExistente) {
+              let accountNumber = '';
+
+              for (let i = 0; i < 10; i++) {
+                const candidato =
+                  `CTA${Date.now()}${Math.floor(
+                    Math.random() * 1000
+                  )}`;
+
+                const existe = await tx.accounts.findUnique({
+                  where: { account_number: candidato }
+                });
+
+                if (!existe) {
+                  accountNumber = candidato;
+                  break;
+                }
+              }
+
+              if (!accountNumber) {
+                throw new Error(
+                  'No fue posible generar un número de cuenta único.'
+                );
+              }
+
+              await tx.accounts.create({
+                data: {
+                  customer_id: customerId,
+                  product_id: prodAhorro.id,
+                  account_number: accountNumber,
+                  balance: 0,
+                  status: 'ACTIVE'
+                }
+              });
+            }
+          }
+        }
+
+        if (
+          nuevoStatus === 'ACTIVE' &&
+          !cliente.loyalty_accounts
+        ) {
+          await tx.loyalty_accounts.create({
             data: {
               customer_id: customerId,
-              product_id: prodAhorro.id,
-              account_number: numCuenta,
-              balance: 0,
+              points_balance: BigInt(1000),
               status: 'ACTIVE'
             }
           });
         }
-      }
 
-      // Al aprobar, se crea la cuenta de lealtad si no existe.
-      if (
-        nuevoStatus === 'ACTIVE' &&
-        !cliente.loyalty_accounts
-      ) {
-        await tx.loyalty_accounts.create({
-          data: {
-            customer_id: customerId,
-            points_balance: BigInt(1000),
-            status: 'ACTIVE'
+        return customerActualizado;
+      });
+
+      const accionAuditoria =
+        nuevoStatus === 'ACTIVE'
+          ? 'AUTHORIZE'
+          : nuevoStatus === 'REJECTED'
+          ? 'REJECT'
+          : 'UPDATE';
+
+      await registrarAuditoriaAdmin(
+        'customers',
+        customerId.toString(),
+        accionAuditoria,
+        {
+          status: nuevoStatus,
+          estadoUI: estado,
+          usuarioHabilitado: nuevoStatus === 'ACTIVE'
+        },
+        { status: cliente.status }
+      );
+
+      return res.json(
+        serializeData({
+          ok: true,
+          mensaje:
+            estado === 'Activo'
+              ? 'Cliente aprobado correctamente. Ya puede iniciar sesión.'
+              : estado === 'Rechazado'
+              ? 'El registro del cliente fue rechazado.'
+              : estado === 'Pendiente'
+              ? 'El cliente quedó pendiente de aprobación.'
+              : 'El cliente fue suspendido correctamente.',
+          id: actualizado.id.toString(),
+          estado,
+          status: actualizado.status
+        })
+      );
+    } catch (error: any) {
+      console.error('Error al actualizar estado del cliente:', error);
+      return res.status(500).json({ error: error.message });
+    }
+  }
+);
+
+/* =========================================================
+   TRABAJADORES
+   GET /api/admin/trabajadores
+========================================================= */
+
+adminRouter.get(
+  '/trabajadores',
+  async (_req: Request, res: Response) => {
+    try {
+      const empleados = await prisma.employees.findMany({
+        include: {
+          branches: true,
+          app_users: {
+            include: {
+              app_user_roles_app_user_roles_user_idToapp_users: {
+                include: { roles: true }
+              }
+            }
           }
+        },
+        orderBy: { id: 'asc' }
+      });
+
+      const lista = empleados.map((e) => {
+        const nombre = nombreCompleto(
+          e.first_name,
+          e.paternal_surname,
+          e.maternal_surname
+        );
+
+        const rolRel =
+          e.app_users
+            ?.app_user_roles_app_user_roles_user_idToapp_users?.[0]
+            ?.roles;
+
+        const codigoRol = (
+          rolRel?.code ||
+          e.job_title ||
+          'EJECUTIVO'
+        ).toUpperCase();
+
+        let puestoLabel = 'Escritorio';
+
+        if (codigoRol === 'SUPERVISOR') {
+          puestoLabel = 'Supervisor';
+        } else if (codigoRol === 'CAJERO') {
+          puestoLabel = 'Cajero';
+        } else if (codigoRol === 'RECEPCION') {
+          puestoLabel = 'Recepción';
+        } else if (codigoRol === 'ADMIN') {
+          puestoLabel = 'Administrador';
+        } else if (codigoRol === 'EJECUTIVO') {
+          puestoLabel = 'Escritorio';
+        }
+
+        const activo =
+          e.status === 'ACTIVE' &&
+          (e.app_users ? e.app_users.is_enabled : true);
+
+        return {
+          id: e.id.toString(),
+          numeroEmpleado: e.employee_number,
+          nombre,
+          correo: e.app_users?.email || '',
+          usuario:
+            e.app_users?.username ||
+            e.employee_number.toLowerCase(),
+          puesto: puestoLabel,
+          rolCodigo: codigoRol,
+          sucursal: e.branches?.name || 'Sucursal Matriz Centro',
+          estado: activo ? 'Activo' : 'Suspendido',
+          fechaIngreso: e.created_at.toISOString().split('T')[0]
+        };
+      });
+
+      res.json(
+        serializeData({
+          resumen: {
+            total: lista.length,
+            activos: lista.filter(
+              (t) => t.estado === 'Activo'
+            ).length,
+            supervisores: lista.filter(
+              (t) => t.puesto === 'Supervisor'
+            ).length,
+            cuentasRegistradas: empleados.filter(
+              (e) => Boolean(e.app_users)
+            ).length
+          },
+          trabajadores: lista
+        })
+      );
+    } catch (error: any) {
+      console.error('Error al consultar trabajadores:', error);
+      res.status(500).json({ error: error.message });
+    }
+  }
+);
+
+/* =========================================================
+   CREAR TRABAJADOR
+   POST /api/admin/trabajadores
+========================================================= */
+
+adminRouter.post(
+  '/trabajadores',
+  async (req: Request, res: Response) => {
+    try {
+      const { nombre, correo, puesto, estado, contrasena } = req.body;
+
+      if (
+        !nombre ||
+        !correo ||
+        !puesto ||
+        !contrasena
+      ) {
+        return res.status(400).json({
+          error:
+            'Nombre completo, correo, puesto y contraseña inicial son obligatorios.'
         });
       }
 
-      return customerActualizado;
-    });
+      const nombreLimpio = String(nombre).trim();
+      const emailClean = String(correo).trim().toLowerCase();
+      const puestoKey = String(puesto).trim().toLowerCase();
+      const password = String(contrasena);
 
-    const accionAuditoria =
-      nuevoStatus === 'ACTIVE'
-        ? 'AUTHORIZE'
-        : nuevoStatus === 'REJECTED'
-        ? 'REJECT'
-        : 'UPDATE';
-
-    await registrarAuditoriaAdmin(
-      'customers',
-      customerId.toString(),
-      accionAuditoria,
-      {
-        status: nuevoStatus,
-        estadoUI: estado,
-        usuarioHabilitado: nuevoStatus === 'ACTIVE'
-      },
-      {
-        status: cliente.status
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
+        return res.status(400).json({
+          error: 'El correo electrónico no tiene un formato válido.'
+        });
       }
-    );
 
-    res.json(
-      serializeData({
-        ok: true,
-        mensaje:
-          estado === 'Activo'
-            ? 'Cliente aprobado correctamente. Ya puede iniciar sesión.'
-            : estado === 'Rechazado'
-            ? 'El registro del cliente fue rechazado.'
-            : estado === 'Pendiente'
-            ? 'El cliente quedó pendiente de aprobación.'
-            : 'El cliente fue suspendido correctamente.',
-        id: actualizado.id.toString(),
-        estado,
-        status: actualizado.status
-      })
-    );
-  } catch (error: any) {
-    console.error('Error al actualizar estado del cliente:', error);
+      if (password.length < 8) {
+        return res.status(400).json({
+          error: 'La contraseña debe tener al menos 8 caracteres.'
+        });
+      }
 
-    res.status(500).json({
-      error: error.message
-    });
-  }
-});
+      const configRol = puestos[puestoKey];
 
-/**
- * GET /api/admin/trabajadores
- * Lista de trabajadores y métricas.
- */
-adminRouter.get('/trabajadores', async (_req: Request, res: Response) => {
-  try {
-    const empleados = await prisma.employees.findMany({
-      include: {
-        branches: true,
-        app_users: {
-          include: {
-            app_user_roles_app_user_roles_user_idToapp_users: {
-              include: { roles: true }
-            }
+      if (!configRol) {
+        return res.status(400).json({
+          error:
+            'Puesto no válido. Utiliza Supervisor, Escritorio, Cajero, Recepción o Administrador.'
+        });
+      }
+
+      const existente = await prisma.app_users.findFirst({
+        where: {
+          OR: [
+            { email: emailClean }
+          ]
+        }
+      });
+
+      if (existente) {
+        return res.status(409).json({
+          error: 'Ya existe una cuenta registrada con ese correo electrónico.'
+        });
+      }
+
+      const partes = nombreLimpio.split(/\s+/);
+
+      const firstName = partes[0] || 'Trabajador';
+      const paternalSurname = partes[1] || 'BANUAT';
+      const maternalSurname = partes.slice(2).join(' ') || null;
+
+      const esActivo = estado !== 'Suspendido';
+
+      const sucursal = await prisma.branches.findFirst({
+        where: { is_active: true },
+        orderBy: { id: 'asc' }
+      });
+
+      const roleRecord = await prisma.roles.findUnique({
+        where: { code: configRol.roleCode }
+      });
+
+      if (!roleRecord) {
+        return res.status(500).json({
+          error:
+            `No existe el rol ${configRol.roleCode} en la tabla roles. No se creará automáticamente.`
+        });
+      }
+
+      const passwordHash = await bcrypt.hash(password, 12);
+
+      const resultado = await prisma.$transaction(async (tx) => {
+        const empNumber = await generarNumeroEmpleado(tx);
+
+        const nuevoEmpleado = await tx.employees.create({
+          data: {
+            employee_number: empNumber,
+            branch_id: sucursal?.id ?? null,
+            first_name: firstName,
+            paternal_surname: paternalSurname,
+            maternal_surname: maternalSurname,
+            job_title: configRol.jobTitle,
+            hired_on: new Date(),
+            status: esActivo ? 'ACTIVE' : 'SUSPENDED'
           }
+        });
+
+        const usernameBase = await generarUsernameDisponible(emailClean);
+
+        const nuevoUsuario = await tx.app_users.create({
+          data: {
+            username: usernameBase,
+            email: emailClean,
+            password_hash: passwordHash,
+            employee_id: nuevoEmpleado.id,
+            is_enabled: esActivo
+          }
+        });
+
+        await tx.app_user_roles.create({
+          data: {
+            user_id: nuevoUsuario.id,
+            role_id: roleRecord.id,
+            assigned_by: null
+          }
+        });
+
+        return {
+          empleado: nuevoEmpleado,
+          usuario: nuevoUsuario
+        };
+      });
+
+      await registrarAuditoriaAdmin(
+        'employees',
+        resultado.empleado.id.toString(),
+        'INSERT',
+        {
+          employee_number: resultado.empleado.employee_number,
+          email: emailClean,
+          role: configRol.roleCode,
+          status: resultado.empleado.status
         }
-      },
-      orderBy: { id: 'asc' }
-    });
+      );
 
-    const lista = empleados.map((e) => {
-      const nombre = [
-        e.first_name,
-        e.paternal_surname,
-        e.maternal_surname
-      ].filter(Boolean).join(' ');
+      return res.status(201).json(
+        serializeData({
+          ok: true,
+          trabajador: {
+            id: resultado.empleado.id.toString(),
+            numeroEmpleado: resultado.empleado.employee_number,
+            nombre: nombreCompleto(
+              firstName,
+              paternalSurname,
+              maternalSurname
+            ),
+            correo: emailClean,
+            puesto: configRol.roleName,
+            estado: esActivo ? 'Activo' : 'Suspendido',
+            fechaIngreso:
+              resultado.empleado.created_at
+                .toISOString()
+                .split('T')[0]
+          }
+        })
+      );
+    } catch (error: any) {
+      console.error('Error al crear trabajador:', error);
 
-      const rolRel =
-        e.app_users
-          ?.app_user_roles_app_user_roles_user_idToapp_users?.[0]?.roles;
-
-      const codigoRol = rolRel?.code || e.job_title || 'EXECUTIVE';
-
-      let puestoLabel = 'Escritorio';
-
-      if (
-        codigoRol === 'SUPERVISOR' ||
-        (e.job_title || '').toUpperCase().includes('SUPERVISOR')
-      ) {
-        puestoLabel = 'Supervisor';
-      } else if (
-        codigoRol === 'CASHIER' ||
-        (e.job_title || '').toUpperCase().includes('CAJERO')
-      ) {
-        puestoLabel = 'Cajero';
-      } else if (
-        codigoRol === 'ROUTING' ||
-        (e.job_title || '').toUpperCase().includes('RECEPCION') ||
-        (e.job_title || '').toUpperCase().includes('CANALIZACION')
-      ) {
-        puestoLabel = 'Recepción';
-      } else if (
-        codigoRol === 'ADMIN' ||
-        (e.job_title || '').toUpperCase().includes('ADMIN')
-      ) {
-        puestoLabel = 'Administrador';
+      if (error.code === 'P2002') {
+        return res.status(409).json({
+          error:
+            'El correo, usuario o número de empleado ya está registrado.'
+        });
       }
 
-      const activo =
-        e.status === 'ACTIVE' &&
-        (e.app_users ? e.app_users.is_enabled : true);
-
-      return {
-        id: e.id.toString(),
-        numeroEmpleado: e.employee_number,
-        nombre,
-        correo:
-          e.app_users?.email ||
-          `${e.employee_number.toLowerCase()}@banuat.local`,
-        usuario:
-          e.app_users?.username ||
-          e.employee_number.toLowerCase(),
-        puesto: puestoLabel,
-        rolCodigo: codigoRol,
-        sucursal: e.branches?.name || 'Sucursal Matriz Centro',
-        estado: activo ? 'Activo' : 'Suspendido',
-        fechaIngreso: e.created_at.toISOString().split('T')[0]
-      };
-    });
-
-    const total = lista.length;
-    const activos = lista.filter(
-      (t) => t.estado === 'Activo'
-    ).length;
-    const supervisores = lista.filter(
-      (t) => t.puesto === 'Supervisor'
-    ).length;
-    const cuentasRegistradas = empleados.filter(
-      (e) => Boolean(e.app_users)
-    ).length;
-
-    res.json(
-      serializeData({
-        resumen: {
-          total,
-          activos,
-          supervisores,
-          cuentasRegistradas
-        },
-        trabajadores: lista
-      })
-    );
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
+      return res.status(500).json({
+        error: error.message
+      });
+    }
   }
-});
+);
 
-/**
- * POST /api/admin/trabajadores
- * Crea un nuevo empleado, su cuenta en app_users y le asigna un rol.
- */
-adminRouter.post('/trabajadores', async (req: Request, res: Response) => {
-  try {
-    const { nombre, correo, puesto, estado, contrasena } = req.body;
+/* =========================================================
+   CAMBIAR ESTADO DE TRABAJADOR
+   PATCH /api/admin/trabajadores/:id/estado
+========================================================= */
 
-    if (!nombre || !correo || !puesto || !contrasena) {
-      return res.status(400).json({
-        error: 'Nombre completo, correo, puesto y contraseña inicial son obligatorios.'
+adminRouter.patch(
+  '/trabajadores/:id/estado',
+  async (req: Request, res: Response) => {
+    try {
+      if (!esIdValido(req.params.id)) {
+        return res.status(400).json({
+          error: 'Identificador de trabajador no válido.'
+        });
+      }
+
+      const empId = BigInt(req.params.id);
+
+      const emp = await prisma.employees.findUnique({
+        where: { id: empId },
+        include: { app_users: true }
       });
-    }
 
-    const emailClean = String(correo).trim().toLowerCase();
-
-    const existente = await prisma.app_users.findFirst({
-      where: { email: emailClean }
-    });
-
-    if (existente) {
-      return res.status(400).json({
-        error: 'Ya existe una cuenta registrada con ese correo electrónico.'
-      });
-    }
-
-    const partes = String(nombre).trim().split(/\s+/);
-    const firstName = partes[0] || 'Trabajador';
-    const paternalSurname = partes[1] || 'BANUAT';
-    const maternalSurname = partes.slice(2).join(' ') || null;
-
-    const sucursal = await prisma.branches.findFirst({
-      where: { is_active: true }
-    });
-
-    const countEmp = await prisma.employees.count();
-    const empNumber = `EMP-${String(countEmp + 10).padStart(3, '0')}`;
-
-    const mapPuestoToRole: Record<
-      string,
-      { jobTitle: string; roleCode: string; roleName: string }
-    > = {
-      supervisor: {
-        jobTitle: 'SUPERVISOR',
-        roleCode: 'SUPERVISOR',
-        roleName: 'Supervisor'
-      },
-      escritorio: {
-        jobTitle: 'EJECUTIVO',
-        roleCode: 'EXECUTIVE',
-        roleName: 'Ejecutivo de escritorio'
-      },
-      cajero: {
-        jobTitle: 'CAJERO',
-        roleCode: 'CASHIER',
-        roleName: 'Cajero'
-      },
-      recepcion: {
-        jobTitle: 'RECEPCION',
-        roleCode: 'ROUTING',
-        roleName: 'Personal de canalización'
-      },
-      admin: {
-        jobTitle: 'ADMINISTRADOR',
-        roleCode: 'ADMIN',
-        roleName: 'Administrador'
+      if (!emp) {
+        return res.status(404).json({
+          error: 'Trabajador no encontrado.'
+        });
       }
-    };
 
-    const configRol =
-      mapPuestoToRole[String(puesto).toLowerCase()] ||
-      mapPuestoToRole.escritorio;
+      const nuevoActivo = emp.status !== 'ACTIVE';
+      const nuevoStatus = nuevoActivo ? 'ACTIVE' : 'SUSPENDED';
 
-    const esActivo = estado !== 'Suspendido';
+      await prisma.$transaction(async (tx) => {
+        await tx.employees.update({
+          where: { id: empId },
+          data: { status: nuevoStatus }
+        });
 
-    const nuevoEmpleado = await prisma.employees.create({
-      data: {
-        employee_number: empNumber,
-        branch_id: sucursal?.id ?? null,
-        first_name: firstName,
-        paternal_surname: paternalSurname,
-        maternal_surname: maternalSurname,
-        job_title: configRol.jobTitle,
-        hired_on: new Date(),
-        status: esActivo ? 'ACTIVE' : 'SUSPENDED'
-      }
-    });
-
-    const usernameBase =
-      emailClean.split('@')[0] +
-      '_' +
-      Date.now().toString().slice(-3);
-
-    const nuevoUsuario = await prisma.app_users.create({
-      data: {
-        username: usernameBase,
-        email: emailClean,
-        password_hash: String(contrasena),
-        employee_id: nuevoEmpleado.id,
-        is_enabled: esActivo
-      }
-    });
-
-    let roleRecord = await prisma.roles.findFirst({
-      where: { code: configRol.roleCode }
-    });
-
-    if (!roleRecord) {
-      roleRecord = await prisma.roles.create({
-        data: {
-          code: configRol.roleCode,
-          name: configRol.roleName,
-          description: `Rol ${configRol.roleName}`
+        if (emp.app_users) {
+          await tx.app_users.update({
+            where: { id: emp.app_users.id },
+            data: { is_enabled: nuevoActivo }
+          });
         }
       });
+
+      await registrarAuditoriaAdmin(
+        'employees',
+        empId.toString(),
+        'UPDATE',
+        { status: nuevoStatus },
+        { status: emp.status }
+      );
+
+      return res.json(
+        serializeData({
+          ok: true,
+          id: empId.toString(),
+          estado: nuevoActivo ? 'Activo' : 'Suspendido'
+        })
+      );
+    } catch (error: any) {
+      console.error('Error al cambiar estado del trabajador:', error);
+      return res.status(500).json({ error: error.message });
     }
+  }
+);
 
-    await prisma.app_user_roles.create({
-      data: {
-        user_id: nuevoUsuario.id,
-        role_id: roleRecord.id,
-        assigned_by: nuevoUsuario.id
-      }
-    });
+/* =========================================================
+   OPERACIONES
+   GET /api/admin/operaciones
+========================================================= */
 
-    await registrarAuditoriaAdmin(
-      'employees',
-      nuevoEmpleado.id.toString(),
-      'INSERT',
-      {
-        employee_number: empNumber,
-        email: emailClean,
-        role: configRol.roleCode,
-        status: nuevoEmpleado.status
-      }
-    );
+adminRouter.get(
+  '/operaciones',
+  async (_req: Request, res: Response) => {
+    try {
+      const [
+        solicitudesPrestamo,
+        movimientosCaja,
+        turnosAtencion
+      ] = await Promise.all([
+        prisma.loan_applications.findMany({
+          include: {
+            customers: true,
+            financial_products: true
+          },
+          orderBy: { created_at: 'desc' },
+          take: 40
+        }),
 
-    res.status(201).json(
-      serializeData({
-        ok: true,
-        trabajador: {
-          id: nuevoEmpleado.id.toString(),
-          numeroEmpleado: empNumber,
-          nombre: [
-            firstName,
-            paternalSurname,
-            maternalSurname
-          ].filter(Boolean).join(' '),
-          correo: emailClean,
-          puesto: configRol.roleName,
-          estado: esActivo ? 'Activo' : 'Suspendido',
-          fechaIngreso: nuevoEmpleado.created_at.toISOString().split('T')[0]
+        prisma.financial_transactions.findMany({
+          include: { customers: true },
+          orderBy: { created_at: 'desc' },
+          take: 40
+        }),
+
+        prisma.service_turns.findMany({
+          include: {
+            customers: true,
+            turn_types: true
+          },
+          orderBy: { created_at: 'desc' },
+          take: 40
+        })
+      ]);
+
+      const prestamos = solicitudesPrestamo.map((s) => {
+        const clienteNombre = s.customers
+          ? nombreCompleto(
+              s.customers.first_name,
+              s.customers.paternal_surname
+            )
+          : 'Socio BANUAT';
+
+        const estados: Record<string, string> = {
+          SUBMITTED: 'Pendiente',
+          UNDER_REVIEW: 'En revisión',
+          APPROVED: 'Autorizado',
+          REJECTED: 'Rechazado'
+        };
+
+        return {
+          id: s.id.toString(),
+          folio: `SOL-${String(s.id).padStart(4, '0')}`,
+          cliente: clienteNombre,
+          producto: s.financial_products?.name || 'Préstamo Personal',
+          monto: Number(s.requested_amount),
+          plazo: `${s.term_months} meses`,
+          tasa: `${(
+            Number(s.proposed_annual_rate) * 100
+          ).toFixed(1)}%`,
+          estado: estados[s.status] || s.status,
+          fecha: s.created_at.toISOString().split('T')[0]
+        };
+      });
+
+      const caja = movimientosCaja.map((m) => {
+        const clienteNombre = m.customers
+          ? nombreCompleto(
+              m.customers.first_name,
+              m.customers.paternal_surname
+            )
+          : 'Operación de ventanilla';
+
+        let tipoUI = 'Depósito';
+
+        if (
+          m.transaction_type === 'ACCOUNT_WITHDRAWAL' ||
+          m.transaction_type === 'LOAN_DISBURSEMENT'
+        ) {
+          tipoUI = 'Retiro';
+        } else if (m.transaction_type === 'LOAN_PAYMENT') {
+          tipoUI = 'Pago';
         }
-      })
-    );
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
-  }
-});
 
-/**
- * PATCH /api/admin/trabajadores/:id/estado
- * Alterna el estado Activo / Suspendido de un trabajador.
- */
-adminRouter.patch('/trabajadores/:id/estado', async (req: Request, res: Response) => {
-  try {
-    const empId = BigInt(req.params.id);
-
-    const emp = await prisma.employees.findUnique({
-      where: { id: empId },
-      include: { app_users: true }
-    });
-
-    if (!emp) {
-      return res.status(404).json({
-        error: 'Trabajador no encontrado.'
+        return {
+          id: m.id.toString(),
+          referencia: m.receipt_number,
+          cliente: clienteNombre,
+          tipo: tipoUI,
+          monto: Number(m.amount),
+          canal: m.channel,
+          estado: m.status === 'POSTED' ? 'Aplicado' : m.status,
+          fecha: m.created_at.toLocaleString('es-MX')
+        };
       });
-    }
 
-    const nuevoActivo = emp.status !== 'ACTIVE';
-    const nuevoStatus = nuevoActivo ? 'ACTIVE' : 'SUSPENDED';
+      const atencion = turnosAtencion.map((t) => {
+        const clienteNombre = t.customers
+          ? nombreCompleto(
+              t.customers.first_name,
+              t.customers.paternal_surname
+            )
+          : t.notes || 'Visitante en sucursal';
 
-    await prisma.employees.update({
-      where: { id: empId },
-      data: { status: nuevoStatus }
-    });
-
-    if (emp.app_users) {
-      await prisma.app_users.update({
-        where: { id: emp.app_users.id },
-        data: { is_enabled: nuevoActivo }
+        return {
+          id: t.id.toString(),
+          folio: `T-${String(t.id).padStart(3, '0')}`,
+          cliente: clienteNombre,
+          tramite: t.turn_types?.name || 'Atención general',
+          area:
+            t.service_area_snapshot === 'DESK'
+              ? 'Escritorio'
+              : 'Recepción',
+          prioridad: t.priority_snapshot,
+          estado:
+            t.status === 'COMPLETED'
+              ? 'Atendido'
+              : t.status === 'WAITING'
+              ? 'En espera'
+              : 'En atención',
+          fecha: t.created_at.toLocaleString('es-MX')
+        };
       });
+
+      res.json(
+        serializeData({
+          resumen: {
+            totalOperaciones:
+              prestamos.length + caja.length + atencion.length,
+            solicitudesPrestamo: prestamos.length,
+            movimientosCaja: caja.length,
+            registrosAtencion: atencion.length
+          },
+          prestamos,
+          caja,
+          atencion
+        })
+      );
+    } catch (error: any) {
+      console.error('Error al consultar operaciones:', error);
+      res.status(500).json({ error: error.message });
     }
-
-    await registrarAuditoriaAdmin(
-      'employees',
-      empId.toString(),
-      'UPDATE',
-      { status: nuevoStatus },
-      { status: emp.status }
-    );
-
-    res.json(
-      serializeData({
-        ok: true,
-        id: empId.toString(),
-        estado: nuevoActivo ? 'Activo' : 'Suspendido'
-      })
-    );
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
   }
-});
+);
 
-/**
- * GET /api/admin/operaciones
- * Panorama consolidado de Préstamos, Caja y Atención.
- */
-adminRouter.get('/operaciones', async (_req: Request, res: Response) => {
-  try {
-    const [
-      solicitudesPrestamo,
-      movimientosCaja,
-      turnosAtencion
-    ] = await Promise.all([
-      prisma.loan_applications.findMany({
-        include: {
-          customers: true,
-          financial_products: true
-        },
-        orderBy: { created_at: 'desc' },
-        take: 40
-      }),
+/* =========================================================
+   PRODUCTOS FINANCIEROS
+   GET /api/admin/productos
+========================================================= */
 
-      prisma.financial_transactions.findMany({
-        include: { customers: true },
-        orderBy: { created_at: 'desc' },
-        take: 40
-      }),
-
-      prisma.service_turns.findMany({
-        include: {
-          customers: true,
-          turn_types: true
-        },
-        orderBy: { created_at: 'desc' },
-        take: 40
-      })
-    ]);
-
-    const prestamos = solicitudesPrestamo.map((s) => {
-      const clienteNombre = s.customers
-        ? [
-            s.customers.first_name,
-            s.customers.paternal_surname
-          ].filter(Boolean).join(' ')
-        : 'Socio BANUAT';
-
-      let estadoUI = 'Pendiente';
-
-      if (s.status === 'UNDER_REVIEW') {
-        estadoUI = 'En revisión';
-      } else if (s.status === 'APPROVED') {
-        estadoUI = 'Autorizado';
-      } else if (s.status === 'REJECTED') {
-        estadoUI = 'Rechazado';
-      }
-
-      return {
-        id: s.id.toString(),
-        folio: `SOL-${String(s.id).padStart(4, '0')}`,
-        cliente: clienteNombre,
-        producto: s.financial_products?.name || 'Préstamo Personal',
-        monto: Number(s.requested_amount),
-        plazo: `${s.term_months} meses`,
-        tasa: `${(Number(s.proposed_annual_rate) * 100).toFixed(1)}%`,
-        estado: estadoUI,
-        fecha: s.created_at.toISOString().split('T')[0]
-      };
-    });
-
-    const caja = movimientosCaja.map((m) => {
-      const clienteNombre = m.customers
-        ? [
-            m.customers.first_name,
-            m.customers.paternal_surname
-          ].filter(Boolean).join(' ')
-        : 'Operación de ventanilla';
-
-      let tipoUI = 'Depósito';
-
-      if (
-        m.transaction_type === 'ACCOUNT_WITHDRAWAL' ||
-        m.transaction_type === 'LOAN_DISBURSEMENT'
-      ) {
-        tipoUI = 'Retiro';
-      } else if (m.transaction_type === 'LOAN_PAYMENT') {
-        tipoUI = 'Pago';
-      }
-
-      return {
-        id: m.id.toString(),
-        referencia: m.receipt_number,
-        cliente: clienteNombre,
-        tipo: tipoUI,
-        monto: Number(m.amount),
-        canal: m.channel,
-        estado: m.status === 'POSTED' ? 'Aplicado' : m.status,
-        fecha: m.created_at.toLocaleString('es-MX')
-      };
-    });
-
-    const atencion = turnosAtencion.map((t) => {
-      const clienteNombre = t.customers
-        ? [
-            t.customers.first_name,
-            t.customers.paternal_surname
-          ].filter(Boolean).join(' ')
-        : t.notes || 'Visitante en sucursal';
-
-      const areaUI =
-        t.service_area_snapshot === 'DESK'
-          ? 'Escritorio'
-          : 'Recepción';
-
-      return {
-        id: t.id.toString(),
-        folio: `T-${String(t.id).padStart(3, '0')}`,
-        cliente: clienteNombre,
-        tramite: t.turn_types?.name || 'Atención general',
-        area: areaUI,
-        prioridad: t.priority_snapshot,
-        estado:
-          t.status === 'COMPLETED'
-            ? 'Atendido'
-            : t.status === 'WAITING'
-            ? 'En espera'
-            : 'En atención',
-        fecha: t.created_at.toLocaleString('es-MX')
-      };
-    });
-
-    const totalOperaciones =
-      prestamos.length + caja.length + atencion.length;
-
-    res.json(
-      serializeData({
-        resumen: {
-          totalOperaciones,
-          solicitudesPrestamo: prestamos.length,
-          movimientosCaja: caja.length,
-          registrosAtencion: atencion.length
-        },
-        prestamos,
-        caja,
-        atencion
-      })
-    );
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-/**
- * GET /api/admin/productos
- * Catálogo completo de productos financieros.
- */
 adminRouter.get('/productos', async (_req: Request, res: Response) => {
   try {
     const productos = await prisma.financial_products.findMany({
@@ -1066,11 +1285,6 @@ adminRouter.get('/productos', async (_req: Request, res: Response) => {
         tipoUI = 'Crédito';
       } else if (p.product_type === 'INSURANCE') {
         tipoUI = 'Servicios';
-      } else if (
-        p.product_type === 'DEPOSIT_ACCOUNT' ||
-        p.product_type === 'INVESTMENT'
-      ) {
-        tipoUI = 'Ahorro';
       }
 
       let plazoLabel = 'Variable';
@@ -1101,37 +1315,34 @@ adminRouter.get('/productos', async (_req: Request, res: Response) => {
       };
     });
 
-    const total = lista.length;
-    const activos = lista.filter(
-      (p) => p.estado === 'Activo'
-    ).length;
-    const credito = lista.filter(
-      (p) => p.tipo === 'Crédito'
-    ).length;
-    const ahorro = lista.filter(
-      (p) => p.tipo === 'Ahorro'
-    ).length;
-
     res.json(
       serializeData({
         resumen: {
-          total,
-          activos,
-          credito,
-          ahorro
+          total: lista.length,
+          activos: lista.filter(
+            (p) => p.estado === 'Activo'
+          ).length,
+          credito: lista.filter(
+            (p) => p.tipo === 'Crédito'
+          ).length,
+          ahorro: lista.filter(
+            (p) => p.tipo === 'Ahorro'
+          ).length
         },
         productos: lista
       })
     );
   } catch (error: any) {
+    console.error('Error al consultar productos:', error);
     res.status(500).json({ error: error.message });
   }
 });
 
-/**
- * POST /api/admin/productos
- * Registra un nuevo producto financiero.
- */
+/* =========================================================
+   CREAR PRODUCTO
+   POST /api/admin/productos
+========================================================= */
+
 adminRouter.post('/productos', async (req: Request, res: Response) => {
   try {
     const {
@@ -1151,27 +1362,55 @@ adminRouter.post('/productos', async (req: Request, res: Response) => {
       });
     }
 
-    let productType:
-      | 'DEPOSIT_ACCOUNT'
-      | 'LOAN'
-      | 'INVESTMENT'
-      | 'INSURANCE' = 'DEPOSIT_ACCOUNT';
+    const tiposPermitidos: Record<
+      string,
+      'DEPOSIT_ACCOUNT' | 'LOAN' | 'INVESTMENT' | 'INSURANCE'
+    > = {
+      Ahorro: 'DEPOSIT_ACCOUNT',
+      Crédito: 'LOAN',
+      Servicios: 'INSURANCE',
+      Inversión: 'INVESTMENT'
+    };
 
-    if (tipo === 'Crédito') {
-      productType = 'LOAN';
-    } else if (tipo === 'Servicios') {
-      productType = 'INSURANCE';
+    const productType = tiposPermitidos[String(tipo)];
+
+    if (!productType) {
+      return res.status(400).json({
+        error: 'Tipo de producto no válido.'
+      });
+    }
+
+    const minimo = numeroValido(montoMinimo);
+    const maximo = numeroValido(montoMaximo);
+    const tasa = numeroValido(tasaInteres);
+
+    if (
+      minimo !== null && minimo < 0 ||
+      maximo !== null && maximo < 0 ||
+      tasa !== null && (tasa < 0 || tasa > 100)
+    ) {
+      return res.status(400).json({
+        error: 'Los importes y la tasa deben contener valores válidos.'
+      });
+    }
+
+    if (
+      minimo !== null &&
+      maximo !== null &&
+      minimo > maximo
+    ) {
+      return res.status(400).json({
+        error: 'El monto mínimo no puede superar al máximo.'
+      });
     }
 
     let termDays = 365;
 
-    if (plazo === 'Mensual') {
-      termDays = 30;
-    } else if (plazo === 'Semestral') {
-      termDays = 180;
-    }
+    if (plazo === 'Mensual') termDays = 30;
+    if (plazo === 'Semestral') termDays = 180;
+    if (plazo === 'Anual') termDays = 365;
 
-    const code = `PRD-${Date.now().toString().slice(-6)}`;
+    const code = await generarCodigoUnico('PRD', 'producto');
 
     const creado = await prisma.financial_products.create({
       data: {
@@ -1181,13 +1420,12 @@ adminRouter.post('/productos', async (req: Request, res: Response) => {
         description: descripcion
           ? String(descripcion).trim()
           : 'Producto financiero BANUAT',
-        minimum_amount: montoMinimo ? Number(montoMinimo) : 500,
-        maximum_amount: montoMaximo ? Number(montoMaximo) : 100000,
+        minimum_amount: minimo ?? 500,
+        maximum_amount: maximo ?? 100000,
         minimum_term_days: 30,
         maximum_term_days: termDays,
-        default_annual_rate: tasaInteres
-          ? Number(tasaInteres) / 100
-          : 0.05,
+        default_annual_rate:
+          tasa !== null ? tasa / 100 : 0.05,
         is_active: estado !== 'Inactivo'
       }
     });
@@ -1210,83 +1448,93 @@ adminRouter.post('/productos', async (req: Request, res: Response) => {
       })
     );
   } catch (error: any) {
+    console.error('Error al crear producto:', error);
     res.status(500).json({ error: error.message });
   }
 });
 
-/**
- * PATCH /api/admin/productos/:id/estado
- * Alterna el estado Activo/Inactivo de un producto financiero.
- */
-adminRouter.patch('/productos/:id/estado', async (req: Request, res: Response) => {
-  try {
-    const id = BigInt(req.params.id);
+/* =========================================================
+   ESTADO DE PRODUCTO
+   PATCH /api/admin/productos/:id/estado
+========================================================= */
 
-    const prod = await prisma.financial_products.findUnique({
-      where: { id }
-    });
+adminRouter.patch(
+  '/productos/:id/estado',
+  async (req: Request, res: Response) => {
+    try {
+      if (!esIdValido(req.params.id)) {
+        return res.status(400).json({
+          error: 'Identificador de producto no válido.'
+        });
+      }
 
-    if (!prod) {
-      return res.status(404).json({
-        error: 'Producto no encontrado.'
+      const id = BigInt(req.params.id);
+
+      const prod = await prisma.financial_products.findUnique({
+        where: { id }
       });
+
+      if (!prod) {
+        return res.status(404).json({
+          error: 'Producto no encontrado.'
+        });
+      }
+
+      const actualizado = await prisma.financial_products.update({
+        where: { id },
+        data: { is_active: !prod.is_active }
+      });
+
+      await registrarAuditoriaAdmin(
+        'financial_products',
+        id.toString(),
+        'UPDATE',
+        { is_active: actualizado.is_active },
+        { is_active: prod.is_active }
+      );
+
+      res.json(
+        serializeData({
+          ok: true,
+          id: actualizado.id.toString(),
+          estado: actualizado.is_active ? 'Activo' : 'Inactivo'
+        })
+      );
+    } catch (error: any) {
+      console.error('Error al cambiar estado del producto:', error);
+      res.status(500).json({ error: error.message });
     }
-
-    const actualizado = await prisma.financial_products.update({
-      where: { id },
-      data: { is_active: !prod.is_active }
-    });
-
-    await registrarAuditoriaAdmin(
-      'financial_products',
-      id.toString(),
-      'UPDATE',
-      { is_active: actualizado.is_active },
-      { is_active: prod.is_active }
-    );
-
-    res.json(
-      serializeData({
-        ok: true,
-        id: actualizado.id.toString(),
-        estado: actualizado.is_active ? 'Activo' : 'Inactivo'
-      })
-    );
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
   }
-});
+);
 
-/**
- * GET /api/admin/catalogos
- * Retorna catálogos de recompensas, temporadas y disponibilidad.
- */
+/* =========================================================
+   CATÁLOGOS
+   GET /api/admin/catalogos
+========================================================= */
+
 adminRouter.get('/catalogos', async (_req: Request, res: Response) => {
   try {
-    const [
-      items,
-      temporadas,
-      totalProductosFinancieros
-    ] = await Promise.all([
-      prisma.loyalty_catalog_items.findMany({
-        include: {
-          catalog_seasons: true,
-          suppliers: true
-        },
-        orderBy: { id: 'desc' }
-      }),
+    const [items, temporadas, totalProductosFinancieros] =
+      await Promise.all([
+        prisma.loyalty_catalog_items.findMany({
+          include: {
+            catalog_seasons: true,
+            suppliers: true
+          },
+          orderBy: { id: 'desc' }
+        }),
 
-      prisma.catalog_seasons.findMany({
-        include: {
-          loyalty_catalog_items: true
-        },
-        orderBy: { starts_on: 'desc' }
-      }),
+        prisma.catalog_seasons.findMany({
+          include: {
+            loyalty_catalog_items: true
+          },
+          orderBy: { starts_on: 'desc' }
+        }),
 
-      prisma.financial_products.count({
-        where: { is_active: true }
-      })
-    ]);
+        prisma.financial_products.count({
+          where: { is_active: true }
+        })
+      ]);
 
     const catalogosMapeados = items.map((item) => ({
       id: item.id.toString(),
@@ -1334,356 +1582,511 @@ adminRouter.get('/catalogos', async (_req: Request, res: Response) => {
       })
     );
   } catch (error: any) {
+    console.error('Error al consultar catálogos:', error);
     res.status(500).json({ error: error.message });
   }
 });
 
-/**
- * POST /api/admin/catalogos/item
- * Crea un nuevo artículo en loyalty_catalog_items.
- */
-adminRouter.post('/catalogos/item', async (req: Request, res: Response) => {
-  try {
-    const { nombre, descripcion, puntos, stock, temporadaId } = req.body;
+/* =========================================================
+   CREAR ARTÍCULO DE CATÁLOGO
+   POST /api/admin/catalogos/item
+========================================================= */
 
-    if (!nombre) {
-      return res.status(400).json({
-        error: 'El nombre del catálogo/artículo es obligatorio.'
-      });
-    }
+adminRouter.post(
+  '/catalogos/item',
+  async (req: Request, res: Response) => {
+    try {
+      const { nombre, descripcion, puntos, stock, temporadaId } = req.body;
 
-    const season = temporadaId
-      ? await prisma.catalog_seasons.findUnique({
+      if (!nombre || !String(nombre).trim()) {
+        return res.status(400).json({
+          error: 'El nombre del catálogo/artículo es obligatorio.'
+        });
+      }
+
+      const puntosNumero = numeroValido(puntos);
+      const stockNumero = numeroValido(stock);
+
+      if (
+        puntosNumero !== null &&
+        (!Number.isInteger(puntosNumero) || puntosNumero < 0)
+      ) {
+        return res.status(400).json({
+          error: 'Los puntos deben ser un entero igual o mayor a cero.'
+        });
+      }
+
+      if (
+        stockNumero !== null &&
+        (!Number.isInteger(stockNumero) || stockNumero < 0)
+      ) {
+        return res.status(400).json({
+          error: 'El stock debe ser un entero igual o mayor a cero.'
+        });
+      }
+
+      let season = null;
+
+      if (temporadaId) {
+        if (!esIdValido(String(temporadaId))) {
+          return res.status(400).json({
+            error: 'Identificador de temporada no válido.'
+          });
+        }
+
+        season = await prisma.catalog_seasons.findUnique({
           where: { id: BigInt(temporadaId) }
-        })
-      : await prisma.catalog_seasons.findFirst({
-          where: { is_active: true }
         });
 
-    const supplier = await prisma.suppliers.findFirst({
-      where: { is_active: true }
-    });
-
-    const code = `CAT-${Date.now().toString().slice(-6)}`;
-
-    const nuevo = await prisma.loyalty_catalog_items.create({
-      data: {
-        code,
-        name: String(nombre).trim(),
-        description: descripcion
-          ? String(descripcion).trim()
-          : 'Catálogo institucional BANUAT',
-        points_cost: BigInt(puntos ? Number(puntos) : 2500),
-        stock_quantity: stock ? Number(stock) : 25,
-        season_id: season?.id ?? null,
-        supplier_id: supplier?.id ?? null,
-        is_active: true
+        if (!season) {
+          return res.status(404).json({
+            error: 'La temporada indicada no existe.'
+          });
+        }
+      } else {
+        season = await prisma.catalog_seasons.findFirst({
+          where: { is_active: true }
+        });
       }
-    });
 
-    await registrarAuditoriaAdmin(
-      'loyalty_catalog_items',
-      nuevo.id.toString(),
-      'INSERT',
-      {
-        code,
-        name: nuevo.name
-      }
-    );
-
-    res.status(201).json(
-      serializeData({
-        ok: true,
-        item: nuevo
-      })
-    );
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-/**
- * POST /api/admin/catalogos/temporada
- * Crea una nueva temporada.
- */
-adminRouter.post('/catalogos/temporada', async (req: Request, res: Response) => {
-  try {
-    const { nombre, fechaInicio, fechaFin, activa } = req.body;
-
-    if (!nombre || !fechaInicio || !fechaFin) {
-      return res.status(400).json({
-        error: 'Nombre, fecha de inicio y fecha de fin son obligatorios.'
+      const supplier = await prisma.suppliers.findFirst({
+        where: { is_active: true }
       });
+
+      const code = await generarCodigoUnico('CAT', 'catalogo');
+
+      const nuevo = await prisma.loyalty_catalog_items.create({
+        data: {
+          code,
+          name: String(nombre).trim(),
+          description: descripcion
+            ? String(descripcion).trim()
+            : 'Catálogo institucional BANUAT',
+          points_cost: BigInt(puntosNumero ?? 2500),
+          stock_quantity: stockNumero ?? 25,
+          season_id: season?.id ?? null,
+          supplier_id: supplier?.id ?? null,
+          is_active: true
+        }
+      });
+
+      await registrarAuditoriaAdmin(
+        'loyalty_catalog_items',
+        nuevo.id.toString(),
+        'INSERT',
+        {
+          code,
+          name: nuevo.name
+        }
+      );
+
+      res.status(201).json(
+        serializeData({
+          ok: true,
+          item: nuevo
+        })
+      );
+    } catch (error: any) {
+      console.error('Error al crear artículo de catálogo:', error);
+      res.status(500).json({ error: error.message });
     }
-
-    const creada = await prisma.catalog_seasons.create({
-      data: {
-        name: String(nombre).trim(),
-        starts_on: new Date(fechaInicio),
-        ends_on: new Date(fechaFin),
-        is_active: activa !== false
-      }
-    });
-
-    await registrarAuditoriaAdmin(
-      'catalog_seasons',
-      creada.id.toString(),
-      'INSERT',
-      { name: creada.name }
-    );
-
-    res.status(201).json(
-      serializeData({
-        ok: true,
-        temporada: creada
-      })
-    );
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
   }
-});
+);
 
-/**
- * PATCH /api/admin/catalogos/disponibilidad
- * Conmuta la disponibilidad de consulta de catálogos para un área.
- */
-adminRouter.patch('/catalogos/disponibilidad', async (req: Request, res: Response) => {
-  try {
-    const { area, habilitado } = req.body;
+/* =========================================================
+   CREAR TEMPORADA
+   POST /api/admin/catalogos/temporada
+========================================================= */
 
-    if (
-      area &&
-      Object.prototype.hasOwnProperty.call(
-        configInstitucionalExtra.disponibilidadCatalogos,
-        area
-      )
-    ) {
-      (configInstitucionalExtra.disponibilidadCatalogos as any)[area] =
-        Boolean(habilitado);
+adminRouter.post(
+  '/catalogos/temporada',
+  async (req: Request, res: Response) => {
+    try {
+      const { nombre, fechaInicio, fechaFin, activa } = req.body;
+
+      if (!nombre || !fechaInicio || !fechaFin) {
+        return res.status(400).json({
+          error: 'Nombre, fecha de inicio y fecha de fin son obligatorios.'
+        });
+      }
+
+      const inicio = fechaValida(fechaInicio);
+      const fin = fechaValida(fechaFin);
+
+      if (!inicio || !fin) {
+        return res.status(400).json({
+          error: 'Las fechas de la temporada no son válidas.'
+        });
+      }
+
+      if (fin < inicio) {
+        return res.status(400).json({
+          error: 'La fecha de fin no puede ser anterior a la fecha de inicio.'
+        });
+      }
+
+      const creada = await prisma.catalog_seasons.create({
+        data: {
+          name: String(nombre).trim(),
+          starts_on: inicio,
+          ends_on: fin,
+          is_active: activa !== false
+        }
+      });
+
+      await registrarAuditoriaAdmin(
+        'catalog_seasons',
+        creada.id.toString(),
+        'INSERT',
+        { name: creada.name }
+      );
+
+      res.status(201).json(
+        serializeData({
+          ok: true,
+          temporada: creada
+        })
+      );
+    } catch (error: any) {
+      console.error('Error al crear temporada:', error);
+
+      if (error.code === 'P2002') {
+        return res.status(409).json({
+          error: 'Ya existe una temporada con ese nombre.'
+        });
+      }
+
+      res.status(500).json({ error: error.message });
+    }
+  }
+);
+
+/* =========================================================
+   DISPONIBILIDAD DE CATÁLOGOS
+   PATCH /api/admin/catalogos/disponibilidad
+========================================================= */
+
+adminRouter.patch(
+  '/catalogos/disponibilidad',
+  async (req: Request, res: Response) => {
+    try {
+      const { area, habilitado } = req.body;
+
+      if (
+        !area ||
+        !Object.prototype.hasOwnProperty.call(
+          configInstitucionalExtra.disponibilidadCatalogos,
+          area
+        )
+      ) {
+        return res.status(400).json({
+          error: 'Área de catálogo no válida.'
+        });
+      }
+
+      if (typeof habilitado !== 'boolean') {
+        return res.status(400).json({
+          error: 'El campo habilitado debe ser verdadero o falso.'
+        });
+      }
+
+      (
+        configInstitucionalExtra.disponibilidadCatalogos as Record<
+          string,
+          boolean
+        >
+      )[area] = habilitado;
 
       await registrarAuditoriaAdmin(
         'catalog_availability',
         String(area),
         'UPDATE',
+        { area, habilitado }
+      );
+
+      res.json({
+        ok: true,
+        disponibilidad:
+          configInstitucionalExtra.disponibilidadCatalogos
+      });
+    } catch (error: any) {
+      console.error('Error al cambiar disponibilidad:', error);
+      res.status(500).json({ error: error.message });
+    }
+  }
+);
+
+/* =========================================================
+   PROMOCIONES
+   GET /api/admin/promociones
+========================================================= */
+
+adminRouter.get(
+  '/promociones',
+  async (_req: Request, res: Response) => {
+    try {
+      const promociones = await prisma.promotions.findMany({
+        orderBy: { starts_at: 'desc' }
+      });
+
+      const lista = promociones.map((p) => {
+        let estadoUI:
+          | 'activa'
+          | 'programada'
+          | 'finalizada' = 'activa';
+
+        if (p.status === 'DRAFT') {
+          estadoUI = 'programada';
+        } else if (
+          p.status === 'ENDED' ||
+          p.status === 'CANCELLED'
+        ) {
+          estadoUI = 'finalizada';
+        }
+
+        return {
+          id: p.id.toString(),
+          nombre: p.title,
+          descripcion: p.message,
+          inicio: p.starts_at.toISOString().split('T')[0],
+          fin: p.ends_at.toISOString().split('T')[0],
+          estado: estadoUI,
+          statusRaw: p.status
+        };
+      });
+
+      res.json(
+        serializeData({
+          indicadores: {
+            total: lista.length,
+            activas: lista.filter(
+              (p) => p.estado === 'activa'
+            ).length,
+            programadas: lista.filter(
+              (p) => p.estado === 'programada'
+            ).length,
+            finalizadas: lista.filter(
+              (p) => p.estado === 'finalizada'
+            ).length,
+            beneficiosDisponibles: lista.filter(
+              (p) =>
+                p.estado === 'activa' ||
+                p.estado === 'programada'
+            ).length
+          },
+          promociones: lista
+        })
+      );
+    } catch (error: any) {
+      console.error('Error al consultar promociones:', error);
+      res.status(500).json({ error: error.message });
+    }
+  }
+);
+
+/* =========================================================
+   CREAR PROMOCIÓN
+   POST /api/admin/promociones
+========================================================= */
+
+adminRouter.post(
+  '/promociones',
+  async (req: Request, res: Response) => {
+    try {
+      const {
+        nombre,
+        tipo,
+        descripcion,
+        productoRelacionado,
+        valorBeneficio,
+        requisitos,
+        fechaInicio,
+        fechaFin,
+        estadoInicial
+      } = req.body;
+
+      if (!nombre || !descripcion) {
+        return res.status(400).json({
+          error: 'Nombre y descripción de la promoción son obligatorios.'
+        });
+      }
+
+      const startsAt = fechaInicio
+        ? fechaValida(fechaInicio)
+        : new Date();
+
+      const endsAt = fechaFin
+        ? fechaValida(fechaFin)
+        : new Date(Date.now() + 30 * 86400000);
+
+      if (!startsAt || !endsAt) {
+        return res.status(400).json({
+          error: 'Las fechas de la promoción no son válidas.'
+        });
+      }
+
+      if (endsAt < startsAt) {
+        return res.status(400).json({
+          error: 'La fecha de fin no puede ser anterior al inicio.'
+        });
+      }
+
+      const detallesExtra = [
+        String(descripcion).trim(),
+        tipo ? `Tipo: ${tipo}` : null,
+        productoRelacionado
+          ? `Aplica en: ${productoRelacionado}`
+          : null,
+        valorBeneficio !== undefined && valorBeneficio !== null
+          ? `Beneficio: ${valorBeneficio}`
+          : null,
+        requisitos ? `Requisitos: ${requisitos}` : null
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      const status =
+        estadoInicial === 'activa' ? 'ACTIVE' : 'DRAFT';
+
+      const creada = await prisma.promotions.create({
+        data: {
+          title: String(nombre).trim(),
+          message: detallesExtra,
+          starts_at: startsAt,
+          ends_at: endsAt,
+          status
+        }
+      });
+
+      await registrarAuditoriaAdmin(
+        'promotions',
+        creada.id.toString(),
+        'INSERT',
         {
-          area,
-          habilitado: Boolean(habilitado)
+          title: creada.title,
+          status: creada.status
         }
       );
+
+      res.status(201).json(
+        serializeData({
+          ok: true,
+          promocion: creada
+        })
+      );
+    } catch (error: any) {
+      console.error('Error al crear promoción:', error);
+      res.status(500).json({ error: error.message });
     }
-
-    res.json({
-      ok: true,
-      disponibilidad:
-        configInstitucionalExtra.disponibilidadCatalogos
-    });
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
   }
-});
+);
 
-/**
- * GET /api/admin/promociones
- * Lista de promociones registradas y métricas de vigencia.
- */
-adminRouter.get('/promociones', async (_req: Request, res: Response) => {
-  try {
-    const promociones = await prisma.promotions.findMany({
-      orderBy: { starts_at: 'desc' }
-    });
+/* =========================================================
+   ESTADO DE PROMOCIÓN
+   PATCH /api/admin/promociones/:id/estado
+========================================================= */
 
-    const lista = promociones.map((p) => {
-      let estadoUI:
-        | 'activa'
-        | 'programada'
-        | 'finalizada' = 'activa';
-
-      if (p.status === 'DRAFT') {
-        estadoUI = 'programada';
-      } else if (
-        p.status === 'ENDED' ||
-        p.status === 'CANCELLED'
-      ) {
-        estadoUI = 'finalizada';
+adminRouter.patch(
+  '/promociones/:id/estado',
+  async (req: Request, res: Response) => {
+    try {
+      if (!esIdValido(req.params.id)) {
+        return res.status(400).json({
+          error: 'Identificador de promoción no válido.'
+        });
       }
 
-      return {
-        id: p.id.toString(),
-        nombre: p.title,
-        descripcion: p.message,
-        inicio: p.starts_at.toISOString().split('T')[0],
-        fin: p.ends_at.toISOString().split('T')[0],
-        estado: estadoUI,
-        statusRaw: p.status
-      };
-    });
+      const id = BigInt(req.params.id);
 
-    const total = lista.length;
-    const activas = lista.filter(
-      (p) => p.estado === 'activa'
-    ).length;
-    const programadas = lista.filter(
-      (p) => p.estado === 'programada'
-    ).length;
-    const finalizadas = lista.filter(
-      (p) => p.estado === 'finalizada'
-    ).length;
-
-    res.json(
-      serializeData({
-        indicadores: {
-          total,
-          activas,
-          programadas,
-          finalizadas,
-          beneficiosDisponibles: activas + programadas
-        },
-        promociones: lista
-      })
-    );
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-/**
- * POST /api/admin/promociones
- * Crea una nueva promoción.
- */
-adminRouter.post('/promociones', async (req: Request, res: Response) => {
-  try {
-    const {
-      nombre,
-      tipo,
-      descripcion,
-      productoRelacionado,
-      valorBeneficio,
-      requisitos,
-      fechaInicio,
-      fechaFin,
-      estadoInicial
-    } = req.body;
-
-    if (!nombre || !descripcion) {
-      return res.status(400).json({
-        error: 'Nombre y descripción de la promoción son obligatorios.'
+      const promo = await prisma.promotions.findUnique({
+        where: { id }
       });
-    }
 
-    const detallesExtra = [
-      descripcion,
-      tipo ? `Tipo: ${tipo}` : null,
-      productoRelacionado ? `Aplica en: ${productoRelacionado}` : null,
-      valorBeneficio ? `Beneficio: ${valorBeneficio}` : null,
-      requisitos ? `Requisitos: ${requisitos}` : null
-    ].filter(Boolean).join(' · ');
-
-    const startsAt = fechaInicio
-      ? new Date(fechaInicio)
-      : new Date();
-
-    const endsAt = fechaFin
-      ? new Date(fechaFin)
-      : new Date(Date.now() + 30 * 86400000);
-
-    const status =
-      estadoInicial === 'activa' ? 'ACTIVE' : 'DRAFT';
-
-    const creada = await prisma.promotions.create({
-      data: {
-        title: String(nombre).trim(),
-        message: detallesExtra,
-        starts_at: startsAt,
-        ends_at: endsAt,
-        status
+      if (!promo) {
+        return res.status(404).json({
+          error: 'Promoción no encontrada.'
+        });
       }
-    });
 
-    await registrarAuditoriaAdmin(
-      'promotions',
-      creada.id.toString(),
-      'INSERT',
-      {
-        title: creada.title,
-        status: creada.status
-      }
-    );
+      const nuevoStatus =
+        promo.status === 'ACTIVE' ? 'ENDED' : 'ACTIVE';
 
-    res.status(201).json(
-      serializeData({
-        ok: true,
-        promocion: creada
-      })
-    );
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-/**
- * PATCH /api/admin/promociones/:id/estado
- * Cambia el estado de una promoción.
- */
-adminRouter.patch('/promociones/:id/estado', async (req: Request, res: Response) => {
-  try {
-    const id = BigInt(req.params.id);
-
-    const promo = await prisma.promotions.findUnique({
-      where: { id }
-    });
-
-    if (!promo) {
-      return res.status(404).json({
-        error: 'Promoción no encontrada.'
+      const actualizada = await prisma.promotions.update({
+        where: { id },
+        data: { status: nuevoStatus }
       });
+
+      await registrarAuditoriaAdmin(
+        'promotions',
+        id.toString(),
+        'UPDATE',
+        { status: nuevoStatus },
+        { status: promo.status }
+      );
+
+      res.json(
+        serializeData({
+          ok: true,
+          promocion: actualizada
+        })
+      );
+    } catch (error: any) {
+      console.error('Error al cambiar estado de promoción:', error);
+      res.status(500).json({ error: error.message });
     }
-
-    const nuevoStatus =
-      promo.status === 'ACTIVE' ? 'ENDED' : 'ACTIVE';
-
-    const actualizada = await prisma.promotions.update({
-      where: { id },
-      data: { status: nuevoStatus }
-    });
-
-    await registrarAuditoriaAdmin(
-      'promotions',
-      id.toString(),
-      'UPDATE',
-      { status: nuevoStatus }
-    );
-
-    res.json(
-      serializeData({
-        ok: true,
-        promocion: actualizada
-      })
-    );
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
   }
-});
+);
 
-/**
- * GET /api/admin/reportes
- * Métricas y desgloses filtrados por fechas.
- */
+/* =========================================================
+   REPORTES
+   GET /api/admin/reportes
+========================================================= */
+
 adminRouter.get('/reportes', async (req: Request, res: Response) => {
   try {
     const { fechaInicio, fechaFin } = req.query;
 
-    const dateFilter: any = {};
+    const dateFilter: {
+      gte?: Date;
+      lte?: Date;
+    } = {};
 
     if (fechaInicio) {
-      dateFilter.gte = new Date(
-        `${String(fechaInicio)}T00:00:00.000Z`
+      const inicio = fechaValida(
+        `${String(fechaInicio)}T00:00:00`
       );
+
+      if (!inicio) {
+        return res.status(400).json({
+          error: 'La fecha de inicio no es válida.'
+        });
+      }
+
+      dateFilter.gte = inicio;
     }
 
     if (fechaFin) {
-      dateFilter.lte = new Date(
-        `${String(fechaFin)}T23:59:59.999Z`
+      const fin = fechaValida(
+        `${String(fechaFin)}T23:59:59.999`
       );
+
+      if (!fin) {
+        return res.status(400).json({
+          error: 'La fecha de fin no es válida.'
+        });
+      }
+
+      dateFilter.lte = fin;
+    }
+
+    if (
+      dateFilter.gte &&
+      dateFilter.lte &&
+      dateFilter.gte > dateFilter.lte
+    ) {
+      return res.status(400).json({
+        error: 'El rango de fechas no es válido.'
+      });
     }
 
     const hasDate = Object.keys(dateFilter).length > 0;
@@ -1754,22 +2157,29 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
       0
     );
 
+    const rolDeEmpleado = (e: any) => {
+      const rol =
+        e.app_users
+          ?.app_user_roles_app_user_roles_user_idToapp_users?.[0]
+          ?.roles?.code;
+
+      return String(rol || e.job_title || '').toUpperCase();
+    };
+
     const supervisoresCount = empleados.filter(
-      (e) => (e.job_title || '').toUpperCase().includes('SUPERVISOR')
+      (e) => rolDeEmpleado(e) === 'SUPERVISOR'
     ).length;
 
     const escritorioCount = empleados.filter(
-      (e) => (e.job_title || '').toUpperCase().includes('EJECUTIVO')
+      (e) => rolDeEmpleado(e) === 'EJECUTIVO'
     ).length;
 
     const cajerosCount = empleados.filter(
-      (e) => (e.job_title || '').toUpperCase().includes('CAJERO')
+      (e) => rolDeEmpleado(e) === 'CAJERO'
     ).length;
 
     const recepcionCount = empleados.filter(
-      (e) =>
-        (e.job_title || '').toUpperCase().includes('RECEPCION') ||
-        (e.job_title || '').toUpperCase().includes('CANALIZACION')
+      (e) => rolDeEmpleado(e) === 'RECEPCION'
     ).length;
 
     res.json(
@@ -1800,20 +2210,16 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
             codigo:
               c.customer_number ||
               `CTE-${String(c.id).padStart(4, '0')}`,
-            nombre: [
+            nombre: nombreCompleto(
               c.first_name,
               c.paternal_surname
-            ].filter(Boolean).join(' '),
+            ),
             rfc: c.rfc || 'S/R',
             cuenta: c.accounts[0]?.account_number || 'En trámite',
-            estado:
-              c.status === 'ACTIVE'
-                ? 'Activo'
-                : c.status === 'REJECTED'
-                ? 'Rechazado'
-                : c.status === 'BLOCKED'
-                ? 'Suspendido'
-                : 'Pendiente',
+            estado: estadoClienteUI(
+              c.status,
+              c.accounts.length > 0
+            ),
             fecha: c.created_at.toISOString().split('T')[0]
           }))
         },
@@ -1839,7 +2245,10 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
             id: p.id.toString(),
             folio: `SOL-${String(p.id).padStart(4, '0')}`,
             cliente: p.customers
-              ? `${p.customers.first_name} ${p.customers.paternal_surname}`
+              ? nombreCompleto(
+                  p.customers.first_name,
+                  p.customers.paternal_surname
+                )
               : 'Socio',
             producto:
               p.financial_products?.name || 'Préstamo Personal',
@@ -1859,7 +2268,10 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
             id: t.id.toString(),
             folio: t.receipt_number,
             cliente: t.customers
-              ? `${t.customers.first_name} ${t.customers.paternal_surname}`
+              ? nombreCompleto(
+                  t.customers.first_name,
+                  t.customers.paternal_surname
+                )
               : 'Ventanilla',
             tipo: t.transaction_type,
             monto: Number(t.amount),
@@ -1876,7 +2288,10 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
           registros: empleados.map((e) => ({
             id: e.id.toString(),
             numero: e.employee_number,
-            nombre: `${e.first_name} ${e.paternal_surname}`,
+            nombre: nombreCompleto(
+              e.first_name,
+              e.paternal_surname
+            ),
             puesto: e.job_title || 'Operativo',
             sucursal: e.branches?.name || 'Sucursal Matriz Centro',
             estado:
@@ -1888,21 +2303,19 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
       })
     );
   } catch (error: any) {
+    console.error('Error al generar reportes:', error);
     res.status(500).json({ error: error.message });
   }
 });
 
-/**
- * GET /api/admin/auditoria
- * Consulta inmutable de audit_logs.
- */
+/* =========================================================
+   AUDITORÍA
+   GET /api/admin/auditoria
+========================================================= */
+
 adminRouter.get('/auditoria', async (_req: Request, res: Response) => {
   try {
-    const [
-      logs,
-      usuariosActivos,
-      usuariosMap
-    ] = await Promise.all([
+    const [logs, usuariosActivos, usuariosMap] = await Promise.all([
       prisma.audit_logs.findMany({
         orderBy: { occurred_at: 'desc' },
         take: 100
@@ -1913,9 +2326,22 @@ adminRouter.get('/auditoria', async (_req: Request, res: Response) => {
       }),
 
       prisma.app_users.findMany({
-        include: {
-          employees: true,
-          customers: true
+        select: {
+          id: true,
+          username: true,
+          employees: {
+            select: {
+              first_name: true,
+              paternal_surname: true,
+              job_title: true
+            }
+          },
+          customers: {
+            select: {
+              first_name: true,
+              paternal_surname: true
+            }
+          }
         }
       })
     ]);
@@ -1924,9 +2350,15 @@ adminRouter.get('/auditoria', async (_req: Request, res: Response) => {
 
     usuariosMap.forEach((u) => {
       const nombre = u.employees
-        ? `${u.employees.first_name} ${u.employees.paternal_surname} (${u.employees.job_title})`
+        ? `${nombreCompleto(
+            u.employees.first_name,
+            u.employees.paternal_surname
+          )} (${u.employees.job_title || 'Empleado'})`
         : u.customers
-        ? `${u.customers.first_name} ${u.customers.paternal_surname} (Socio)`
+        ? `${nombreCompleto(
+            u.customers.first_name,
+            u.customers.paternal_surname
+          )} (Socio)`
         : u.username;
 
       mapaUsuarios.set(u.id.toString(), nombre);
@@ -1999,181 +2431,211 @@ adminRouter.get('/auditoria', async (_req: Request, res: Response) => {
       };
     });
 
-    const accionesAdmin = actividades.filter(
-      (a) => a.modulo === 'Sistema'
-    ).length;
-
     res.json(
       serializeData({
         indicadores: {
           actividadesRegistradas: actividades.length,
           usuariosActivos,
-          accionesAdministrativas: accionesAdmin
+          accionesAdministrativas: actividades.filter(
+            (a) => a.modulo === 'Sistema'
+          ).length
         },
         actividades
       })
     );
   } catch (error: any) {
+    console.error('Error al consultar auditoría:', error);
     res.status(500).json({ error: error.message });
   }
 });
 
-/**
- * GET /api/admin/configuracion
- * Datos institucionales y parámetros generales.
- */
-adminRouter.get('/configuracion', async (_req: Request, res: Response) => {
-  try {
-    const sucursal = await prisma.branches.findFirst({
-      where: { is_active: true }
-    });
+/* =========================================================
+   CONFIGURACIÓN
+   GET /api/admin/configuracion
+========================================================= */
 
-    res.json(
-      serializeData({
-        institucion: {
-          id: sucursal?.id ?? 1,
-          codigo: sucursal?.code || 'SUC-001',
-          nombre:
-            sucursal?.name || 'Cooperativa Financiera BANUAT',
-          nombreComercial: configInstitucionalExtra.nombreComercial,
-          correo: configInstitucionalExtra.correoInstitucional,
-          telefono: sucursal?.phone || '833 212 3456',
-          direccion: sucursal?.address || 'Av. Hidalgo 1200, Zona Centro',
-          descripcion: configInstitucionalExtra.descripcion
-        },
+adminRouter.get(
+  '/configuracion',
+  async (_req: Request, res: Response) => {
+    try {
+      const sucursal = await prisma.branches.findFirst({
+        where: { is_active: true },
+        orderBy: { id: 'asc' }
+      });
 
-        parametros: {
-          moneda: configInstitucionalExtra.moneda,
-          formatoFecha: configInstitucionalExtra.formatoFecha,
-          zonaHoraria: configInstitucionalExtra.zonaHoraria
-        },
+      res.json(
+        serializeData({
+          institucion: {
+            id: sucursal?.id ?? null,
+            codigo: sucursal?.code || 'SUC-001',
+            nombre:
+              sucursal?.name || 'Cooperativa Financiera BANUAT',
+            nombreComercial:
+              configInstitucionalExtra.nombreComercial,
+            correo:
+              configInstitucionalExtra.correoInstitucional,
+            telefono: sucursal?.phone || '',
+            direccion: sucursal?.address || '',
+            descripcion: configInstitucionalExtra.descripcion
+          },
 
-        seguridad: configInstitucionalExtra.seguridad,
-        notificaciones: configInstitucionalExtra.notificaciones,
+          parametros: {
+            moneda: configInstitucionalExtra.moneda,
+            formatoFecha: configInstitucionalExtra.formatoFecha,
+            zonaHoraria: configInstitucionalExtra.zonaHoraria
+          },
 
-        preferencias: {
-          temaVisual: configInstitucionalExtra.temaVisual,
-          organizacionPanel:
-            configInstitucionalExtra.organizacionPanel
-        }
-      })
-    );
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
+          seguridad: configInstitucionalExtra.seguridad,
+          notificaciones: configInstitucionalExtra.notificaciones,
+
+          preferencias: {
+            temaVisual: configInstitucionalExtra.temaVisual,
+            organizacionPanel:
+              configInstitucionalExtra.organizacionPanel
+          }
+        })
+      );
+    } catch (error: any) {
+      console.error('Error al consultar configuración:', error);
+      res.status(500).json({ error: error.message });
+    }
   }
-});
+);
 
-/**
- * PUT /api/admin/configuracion
- * Actualiza los datos institucionales y preferencias.
- */
-adminRouter.put('/configuracion', async (req: Request, res: Response) => {
-  try {
-    const {
-      institucion,
-      parametros,
-      notificaciones,
-      preferencias,
-      seguridad
-    } = req.body;
+/* =========================================================
+   ACTUALIZAR CONFIGURACIÓN
+   PUT /api/admin/configuracion
+========================================================= */
 
-    const sucursal = await prisma.branches.findFirst({
-      where: { is_active: true }
-    });
+adminRouter.put(
+  '/configuracion',
+  async (req: Request, res: Response) => {
+    try {
+      const {
+        institucion,
+        parametros,
+        notificaciones,
+        preferencias,
+        seguridad
+      } = req.body;
 
-    if (sucursal && institucion) {
-      await prisma.branches.update({
-        where: { id: sucursal.id },
-        data: {
-          name: institucion.nombre || sucursal.name,
-          phone: institucion.telefono || sucursal.phone,
-          address: institucion.direccion || sucursal.address
+      const sucursal = await prisma.branches.findFirst({
+        where: { is_active: true },
+        orderBy: { id: 'asc' }
+      });
+
+      await prisma.$transaction(async (tx) => {
+        if (sucursal && institucion) {
+          await tx.branches.update({
+            where: { id: sucursal.id },
+            data: {
+              name:
+                institucion.nombre !== undefined
+                  ? String(institucion.nombre).trim()
+                  : sucursal.name,
+              phone:
+                institucion.telefono !== undefined
+                  ? String(institucion.telefono).trim()
+                  : sucursal.phone,
+              address:
+                institucion.direccion !== undefined
+                  ? String(institucion.direccion).trim()
+                  : sucursal.address
+            }
+          });
         }
       });
 
-      if (institucion.nombreComercial) {
-        configInstitucionalExtra.nombreComercial =
-          institucion.nombreComercial;
+      if (institucion) {
+        if (institucion.nombreComercial !== undefined) {
+          configInstitucionalExtra.nombreComercial =
+            String(institucion.nombreComercial);
+        }
+
+        if (institucion.correo !== undefined) {
+          configInstitucionalExtra.correoInstitucional =
+            String(institucion.correo);
+        }
+
+        if (institucion.descripcion !== undefined) {
+          configInstitucionalExtra.descripcion =
+            String(institucion.descripcion);
+        }
       }
 
-      if (institucion.correo) {
-        configInstitucionalExtra.correoInstitucional =
-          institucion.correo;
+      if (parametros) {
+        if (parametros.moneda !== undefined) {
+          configInstitucionalExtra.moneda =
+            String(parametros.moneda);
+        }
+
+        if (parametros.formatoFecha !== undefined) {
+          configInstitucionalExtra.formatoFecha =
+            String(parametros.formatoFecha);
+        }
+
+        if (parametros.zonaHoraria !== undefined) {
+          configInstitucionalExtra.zonaHoraria =
+            String(parametros.zonaHoraria);
+        }
       }
 
-      if (institucion.descripcion) {
-        configInstitucionalExtra.descripcion =
-          institucion.descripcion;
+      if (notificaciones) {
+        configInstitucionalExtra.notificaciones = {
+          ...configInstitucionalExtra.notificaciones,
+          ...notificaciones
+        };
       }
+
+      if (preferencias) {
+        if (preferencias.temaVisual !== undefined) {
+          configInstitucionalExtra.temaVisual =
+            String(preferencias.temaVisual);
+        }
+
+        if (preferencias.organizacionPanel !== undefined) {
+          configInstitucionalExtra.organizacionPanel =
+            String(preferencias.organizacionPanel);
+        }
+      }
+
+      if (seguridad) {
+        configInstitucionalExtra.seguridad = {
+          ...configInstitucionalExtra.seguridad,
+          ...seguridad
+        };
+      }
+
+      await registrarAuditoriaAdmin(
+        'system_configuration',
+        'GLOBAL',
+        'UPDATE',
+        {
+          institucion,
+          parametros,
+          preferencias,
+          seguridad,
+          notificaciones
+        }
+      );
+
+      res.json({
+        ok: true,
+        mensaje:
+          'Configuración institucional actualizada. Las preferencias en memoria se restablecerán al reiniciar el servidor.'
+      });
+    } catch (error: any) {
+      console.error('Error al actualizar configuración:', error);
+      res.status(500).json({ error: error.message });
     }
-
-    if (parametros) {
-      if (parametros.moneda) {
-        configInstitucionalExtra.moneda = parametros.moneda;
-      }
-
-      if (parametros.formatoFecha) {
-        configInstitucionalExtra.formatoFecha =
-          parametros.formatoFecha;
-      }
-
-      if (parametros.zonaHoraria) {
-        configInstitucionalExtra.zonaHoraria =
-          parametros.zonaHoraria;
-      }
-    }
-
-    if (notificaciones) {
-      configInstitucionalExtra.notificaciones = {
-        ...configInstitucionalExtra.notificaciones,
-        ...notificaciones
-      };
-    }
-
-    if (preferencias) {
-      if (preferencias.temaVisual) {
-        configInstitucionalExtra.temaVisual =
-          preferencias.temaVisual;
-      }
-
-      if (preferencias.organizacionPanel) {
-        configInstitucionalExtra.organizacionPanel =
-          preferencias.organizacionPanel;
-      }
-    }
-
-    if (seguridad) {
-      configInstitucionalExtra.seguridad = {
-        ...configInstitucionalExtra.seguridad,
-        ...seguridad
-      };
-    }
-
-    await registrarAuditoriaAdmin(
-      'system_configuration',
-      'GLOBAL',
-      'UPDATE',
-      {
-        institucion,
-        parametros,
-        preferencias
-      }
-    );
-
-    res.json({
-      ok: true,
-      mensaje:
-        'Configuración institucional actualizada y registrada en auditoría.'
-    });
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
   }
-});
+);
 
-/**
- * GET /api/admin/dudas
- * Lista de consultas/dudas de clientes.
- */
+/* =========================================================
+   DUDAS
+   GET /api/admin/dudas
+========================================================= */
+
 adminRouter.get('/dudas', async (_req: Request, res: Response) => {
   try {
     const registros = await prisma.customer_notifications.findMany({
@@ -2189,6 +2651,7 @@ adminRouter.get('/dudas', async (_req: Request, res: Response) => {
 
     const consultas = registros.map((r) => {
       const rawTitle = r.title.replace(/^\[DUDA\]/, '');
+
       const matchCat = rawTitle.match(/^\[([^\]]+)\]/);
       const categoria = matchCat ? matchCat[1] : 'Préstamos';
 
@@ -2207,10 +2670,10 @@ adminRouter.get('/dudas', async (_req: Request, res: Response) => {
       const nombreCliente =
         clienteExtra ||
         (r.customers
-          ? [
+          ? nombreCompleto(
               r.customers.first_name,
               r.customers.paternal_surname
-            ].filter(Boolean).join(' ')
+            )
           : 'Socio BANUAT');
 
       return {
@@ -2227,14 +2690,16 @@ adminRouter.get('/dudas', async (_req: Request, res: Response) => {
 
     res.json(serializeData(consultas));
   } catch (error: any) {
+    console.error('Error al consultar dudas:', error);
     res.status(500).json({ error: error.message });
   }
 });
 
-/**
- * POST /api/admin/dudas
- * Registra una nueva consulta de duda.
- */
+/* =========================================================
+   CREAR DUDA
+   POST /api/admin/dudas
+========================================================= */
+
 adminRouter.post('/dudas', async (req: Request, res: Response) => {
   try {
     const {
@@ -2250,43 +2715,52 @@ adminRouter.post('/dudas', async (req: Request, res: Response) => {
       });
     }
 
-    const nombreCli = String(
-      cliente || 'Juan Pérez Hernández'
-    ).trim();
+    if (!cliente || !String(cliente).trim()) {
+      return res.status(400).json({
+        error:
+          'Debes indicar el cliente o su número de cliente para registrar la consulta.'
+      });
+    }
 
-    const catClean = String(
-      categoria || 'Préstamos'
-    ).trim();
+    const nombreCli = String(cliente).trim();
+    const catClean = String(categoria || 'Préstamos').trim();
 
+    // Primero se busca por número exacto de cliente.
     let socio = await prisma.customers.findFirst({
       where: {
-        OR: [
-          {
-            first_name: {
-              contains: nombreCli.split(' ')[0]
-            }
-          },
-          {
-            customer_number: nombreCli
-          }
-        ]
+        customer_number: nombreCli
       }
     });
 
-    if (!socio) {
-      socio = await prisma.customers.findFirst();
-    }
-
-    if (!socio) {
-      return res.status(400).json({
-        error: 'No existe un socio base en el sistema.'
+    // Si no coincide el número, se busca por correo exacto.
+    if (!socio && nombreCli.includes('@')) {
+      socio = await prisma.customers.findFirst({
+        where: {
+          email: nombreCli.toLowerCase()
+        }
       });
     }
+
+    // No se utiliza una coincidencia parcial de nombre:
+    // podría asociar la consulta a otra persona.
+    if (!socio) {
+      return res.status(404).json({
+        error:
+          'No se encontró al cliente. Utiliza su número de cliente o correo registrado.'
+      });
+    }
+
+    const nombreReal = nombreCompleto(
+      socio.first_name,
+      socio.paternal_surname,
+      socio.maternal_surname
+    );
 
     const creado = await prisma.customer_notifications.create({
       data: {
         customer_id: socio.id,
-        title: `[DUDA][${catClean}][${nombreCli}] ${String(asunto).trim()}`,
+        title:
+          `[DUDA][${catClean}][${nombreReal}] ${String(asunto).trim()}`,
         message: String(descripcion).trim(),
         notification_type: 'GENERAL',
         status: 'QUEUED'
@@ -2296,7 +2770,7 @@ adminRouter.post('/dudas', async (req: Request, res: Response) => {
     res.status(201).json(
       serializeData({
         id: Number(creado.id),
-        cliente: nombreCli,
+        cliente: nombreReal,
         categoria: catClean,
         asunto: String(asunto).trim(),
         descripcion: String(descripcion).trim(),
@@ -2306,67 +2780,91 @@ adminRouter.post('/dudas', async (req: Request, res: Response) => {
       })
     );
   } catch (error: any) {
+    console.error('Error al crear duda:', error);
     res.status(500).json({ error: error.message });
   }
 });
 
-/**
- * PATCH /api/admin/dudas/:id/responder
- * Guarda la respuesta del ejecutivo y marca la duda como atendida.
- */
-adminRouter.patch('/dudas/:id/responder', async (req: Request, res: Response) => {
-  try {
-    const id = BigInt(req.params.id);
-    const { respuesta } = req.body;
+/* =========================================================
+   RESPONDER DUDA
+   PATCH /api/admin/dudas/:id/responder
+========================================================= */
 
-    if (!respuesta || !String(respuesta).trim()) {
-      return res.status(400).json({
-        error: 'La respuesta no puede estar vacía.'
-      });
-    }
-
-    const registro = await prisma.customer_notifications.findUnique({
-      where: { id }
-    });
-
-    if (!registro) {
-      return res.status(404).json({
-        error: 'Consulta no encontrada.'
-      });
-    }
-
-    const partesMsg = registro.message.split('\n---RESPUESTA---\n');
-    const descripcionOriginal = partesMsg[0] || registro.message;
-
-    const nuevoMensaje =
-      `${descripcionOriginal}\n---RESPUESTA---\n${String(respuesta).trim()}`;
-
-    await prisma.customer_notifications.update({
-      where: { id },
-      data: {
-        message: nuevoMensaje,
-        status: 'SENT',
-        sent_at: new Date()
+adminRouter.patch(
+  '/dudas/:id/responder',
+  async (req: Request, res: Response) => {
+    try {
+      if (!esIdValido(req.params.id)) {
+        return res.status(400).json({
+          error: 'Identificador de consulta no válido.'
+        });
       }
-    });
 
-    await registrarAuditoriaAdmin(
-      'customer_notifications',
-      id.toString(),
-      'UPDATE',
-      {
-        estado: 'Atendida',
-        respuesta: String(respuesta).trim()
+      const id = BigInt(req.params.id);
+      const { respuesta } = req.body;
+
+      if (!respuesta || !String(respuesta).trim()) {
+        return res.status(400).json({
+          error: 'La respuesta no puede estar vacía.'
+        });
       }
-    );
 
-    res.json({
-      ok: true,
-      id: Number(id),
-      respuesta: String(respuesta).trim(),
-      estado: 'Atendida'
-    });
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
+      const registro = await prisma.customer_notifications.findUnique({
+        where: { id }
+      });
+
+      if (
+        !registro ||
+        registro.notification_type !== 'GENERAL' ||
+        !registro.title.startsWith('[DUDA]')
+      ) {
+        return res.status(404).json({
+          error: 'Consulta no encontrada.'
+        });
+      }
+
+      const partesMsg = registro.message.split(
+        '\n---RESPUESTA---\n'
+      );
+
+      const descripcionOriginal = partesMsg[0] || registro.message;
+
+      const respuestaLimpia = String(respuesta).trim();
+
+      const nuevoMensaje =
+        `${descripcionOriginal}\n---RESPUESTA---\n${respuestaLimpia}`;
+
+      await prisma.customer_notifications.update({
+        where: { id },
+        data: {
+          message: nuevoMensaje,
+          status: 'SENT',
+          sent_at: new Date()
+        }
+      });
+
+      await registrarAuditoriaAdmin(
+        'customer_notifications',
+        id.toString(),
+        'UPDATE',
+        {
+          estado: 'Atendida',
+          respuesta: respuestaLimpia
+        },
+        {
+          estado: 'Pendiente'
+        }
+      );
+
+      res.json({
+        ok: true,
+        id: Number(id),
+        respuesta: respuestaLimpia,
+        estado: 'Atendida'
+      });
+    } catch (error: any) {
+      console.error('Error al responder consulta:', error);
+      res.status(500).json({ error: error.message });
+    }
   }
-});
+);
