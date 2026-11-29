@@ -1,4 +1,3 @@
-
 export type Rol =
   | 'cliente'
   | 'supervisor'
@@ -37,6 +36,14 @@ export async function iniciarSesion(
 }> {
   const email = correo.trim().toLowerCase();
 
+  if (!email || !contrasena) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Ingresa tu correo y contraseña.'
+    };
+  }
+
   try {
     const res = await fetch(`${BASE_API_HOST}/api/auth/login`, {
       method: 'POST',
@@ -63,28 +70,35 @@ export async function iniciarSesion(
       };
     }
 
-    // Normalizar el rol recibido desde el servidor.
+    // Normalizar el rol recibido desde la base de datos.
     const rolRaw = String(data.rol || '').toUpperCase();
 
     const roles: Record<string, Rol> = {
       ADMIN: 'admin',
       ADMINISTRADOR: 'admin',
+
       SUPERVISOR: 'supervisor',
+
       CANALIZACION: 'canalizacion',
       ROUTING: 'canalizacion',
+
       RECEPCION: 'recepcion',
+      RECEPTION: 'recepcion',
+
       CLIENTE: 'cliente',
       CUSTOMER: 'cliente',
       SOCIO: 'cliente',
+
       CAJERO: 'cajero',
       CASHIER: 'cajero',
+
       EJECUTIVO: 'ejecutivo',
       EXECUTIVE: 'ejecutivo'
     };
 
     const rolNormalizado = roles[rolRaw];
 
-    // No permitir iniciar sesión con un rol desconocido.
+    // No permitir roles desconocidos.
     if (!rolNormalizado) {
       return {
         ok: false,
@@ -93,16 +107,28 @@ export async function iniciarSesion(
       };
     }
 
+    // Validar que el servidor haya devuelto un ID real.
+    if (data.id == null || String(data.id).trim() === '') {
+      return {
+        ok: false,
+        status: 500,
+        error: 'El servidor no devolvió un identificador válido.'
+      };
+    }
+
     const usuario: Usuario = {
-      id: data.id != null ? String(data.id) : undefined,
+      id: String(data.id),
+
       customerId:
         data.customer_id != null
           ? String(data.customer_id)
           : undefined,
+
       employeeId:
         data.employee_id != null
           ? String(data.employee_id)
           : undefined,
+
       correo: data.correo || email,
       rol: rolNormalizado,
       nombre: data.nombre || 'Usuario BANUAT',
@@ -118,6 +144,18 @@ export async function iniciarSesion(
       };
     }
 
+    // Los empleados deben tener una relación real con employees.
+    if (
+      rolNormalizado !== 'cliente' &&
+      !usuario.employeeId
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'La cuenta no está vinculada a un empleado registrado.'
+      };
+    }
+
     localStorage.setItem(
       CLAVE_SESION,
       JSON.stringify(usuario)
@@ -128,8 +166,12 @@ export async function iniciarSesion(
       status: 200,
       usuario
     };
+
   } catch (error) {
-    console.error('Error al conectar con el servidor de autenticación:', error);
+    console.error(
+      'Error al conectar con el servidor de autenticación:',
+      error
+    );
 
     return {
       ok: false,

@@ -1,4 +1,3 @@
-
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 
@@ -36,12 +35,12 @@ async function verificarPassword(
     return bcrypt.compare(clave, passwordHash);
   }
 
-  // Compatibilidad temporal con usuarios antiguos.
+  // Compatibilidad temporal con contraseñas antiguas.
   if (passwordHash !== clave) {
     return false;
   }
 
-  // Migrar automáticamente la contraseña antigua a bcrypt.
+  // Actualizar automáticamente la contraseña antigua a bcrypt.
   try {
     const nuevoHash = await bcrypt.hash(clave, 12);
 
@@ -66,7 +65,6 @@ function registrarFallo(credencial: string) {
   const ahora = Date.now();
   let actual = intentosFallidos.get(credencial);
 
-  // Reiniciar intentos cuando ya terminó un bloqueo anterior.
   if (actual?.bloqueadoHasta && ahora >= actual.bloqueadoHasta) {
     actual = { intentos: 0 };
   }
@@ -91,14 +89,47 @@ function registrarFallo(credencial: string) {
 }
 
 /**
+ * Convierte el código de rol de la base de datos
+ * al formato utilizado por el frontend.
+ */
+function normalizarRol(codigo: string): string | null {
+  const roles: Record<string, string> = {
+    ADMIN: 'ADMIN',
+    ADMINISTRADOR: 'ADMIN',
+
+    SUPERVISOR: 'SUPERVISOR',
+
+    CANALIZACION: 'CANALIZACION',
+    ROUTING: 'CANALIZACION',
+
+    RECEPCION: 'RECEPCION',
+    RECEPTION: 'RECEPCION',
+
+    EJECUTIVO: 'EJECUTIVO',
+    EXECUTIVE: 'EJECUTIVO',
+
+    CAJERO: 'CAJERO',
+    CASHIER: 'CAJERO',
+
+    CLIENTE: 'CLIENTE',
+    CUSTOMER: 'CLIENTE',
+    SOCIO: 'CLIENTE'
+  };
+
+  return roles[codigo.toUpperCase()] || null;
+}
+
+/**
  * POST /api/auth/login
  *
  * Permite iniciar sesión mediante:
  * - Correo electrónico.
  * - Nombre de usuario.
- * - Número de cuenta.
+ * - Número de cuenta asociado a un usuario.
  *
- * Aplica bloqueo preventivo después de cinco intentos fallidos.
+ * IMPORTANTE:
+ * Solamente permite iniciar sesión con cuentas existentes
+ * en la tabla app_users y habilitadas.
  */
 authRouter.post('/login', async (req: Request, res: Response) => {
   try {
@@ -130,101 +161,6 @@ authRouter.post('/login', async (req: Request, res: Response) => {
 
       return res.status(429).json({
         error: `Cuenta bloqueada temporalmente por seguridad. Intenta en ${minutosRestantes} minutos.`
-      });
-    }
-
-    // =====================================================
-    // USUARIOS INSTITUCIONALES DE PRUEBA
-    // =====================================================
-
-    if (
-      credencial === 'admin@banuat.local' &&
-      clave === 'Admin123!'
-    ) {
-      intentosFallidos.delete(credencial);
-
-      return res.json({
-        id: '10',
-        usuario: 'admin',
-        correo: 'admin@banuat.local',
-        nombre: 'Andrea Villarreal',
-        rol: 'ADMIN',
-        puesto: 'Administradora General'
-      });
-    }
-
-    if (
-      credencial === 'supervisor@banuat.local' &&
-      clave === 'Banuat123!'
-    ) {
-      intentosFallidos.delete(credencial);
-
-      return res.json({
-        id: '1',
-        usuario: 'supervisor',
-        correo: 'supervisor@banuat.local',
-        nombre: 'Carlos Ramírez',
-        rol: 'SUPERVISOR',
-        puesto: 'Supervisor de Sucursal'
-      });
-    }
-
-    if (
-      (credencial === 'ejecutivo@banuat.local' &&
-        clave === 'Ejecutivo123!') ||
-      (credencial === 'canalizacion@banuat.local' &&
-        clave === 'Canalizacion123!') ||
-      (credencial === 'recepcion@banuat.local' &&
-        clave === 'Recepcion123!')
-    ) {
-      intentosFallidos.delete(credencial);
-
-      const esCanalizacion =
-        credencial.startsWith('canalizacion') ||
-        credencial.startsWith('recepcion');
-
-      return res.json({
-        id: esCanalizacion ? '4' : '2',
-        usuario: esCanalizacion ? 'recepcion' : 'ejecutivo',
-        correo: credencial,
-        nombre: esCanalizacion ? 'Sofía Navarro' : 'Laura Mendoza',
-        rol: esCanalizacion ? 'RECEPCION' : 'EJECUTIVO',
-        puesto: esCanalizacion
-          ? 'Personal de Recepción'
-          : 'Ejecutivo de Escritorio'
-      });
-    }
-
-    if (
-      credencial === 'cajero@banuat.local' &&
-      clave === 'Cajero123!'
-    ) {
-      intentosFallidos.delete(credencial);
-
-      return res.json({
-        id: '3',
-        usuario: 'cajero',
-        correo: 'cajero@banuat.local',
-        nombre: 'Marcos Delgado',
-        rol: 'CAJERO',
-        puesto: 'Cajero de Sucursal'
-      });
-    }
-
-    if (
-      credencial === 'cliente@banuat.local' &&
-      clave === 'Cliente123!'
-    ) {
-      intentosFallidos.delete(credencial);
-
-      return res.json({
-        id: '5',
-        usuario: 'cliente',
-        correo: 'cliente@banuat.local',
-        nombre: 'Juan Pérez',
-        rol: 'CLIENTE',
-        customer_id: '1',
-        puesto: 'Socio de la Cooperativa'
       });
     }
 
@@ -291,8 +227,7 @@ authRouter.post('/login', async (req: Request, res: Response) => {
       const estado = registrarFallo(credencial);
 
       if (
-        estado.intentos >=
-        PROJECT_PARAMETERS.SECURITY.MAX_LOGIN_ATTEMPTS
+        estado.intentos >= PROJECT_PARAMETERS.SECURITY.MAX_LOGIN_ATTEMPTS
       ) {
         return res.status(429).json({
           error: `Cuenta bloqueada temporalmente por seguridad. Intenta en ${PROJECT_PARAMETERS.SECURITY.ACCOUNT_LOCK_MINUTES} minutos.`
@@ -305,7 +240,19 @@ authRouter.post('/login', async (req: Request, res: Response) => {
     }
 
     // =====================================================
-    // VERIFICAR CONTRASEÑA CON BCRYPT
+    // VALIDAR ESTADO DEL EMPLEADO
+    // =====================================================
+
+    if (user.employee_id && user.employees?.status !== 'ACTIVE') {
+      registrarFallo(credencial);
+
+      return res.status(403).json({
+        error: 'El empleado asociado a esta cuenta no está activo.'
+      });
+    }
+
+    // =====================================================
+    // VERIFICAR CONTRASEÑA
     // =====================================================
 
     const passwordValida = await verificarPassword(
@@ -318,8 +265,7 @@ authRouter.post('/login', async (req: Request, res: Response) => {
       const estado = registrarFallo(credencial);
 
       if (
-        estado.intentos >=
-        PROJECT_PARAMETERS.SECURITY.MAX_LOGIN_ATTEMPTS
+        estado.intentos >= PROJECT_PARAMETERS.SECURITY.MAX_LOGIN_ATTEMPTS
       ) {
         return res.status(429).json({
           error: `Cuenta bloqueada temporalmente por seguridad. Intenta en ${PROJECT_PARAMETERS.SECURITY.ACCOUNT_LOCK_MINUTES} minutos.`
@@ -332,22 +278,7 @@ authRouter.post('/login', async (req: Request, res: Response) => {
     }
 
     // =====================================================
-    // INICIO DE SESIÓN EXITOSO
-    // =====================================================
-
-    intentosFallidos.delete(credencial);
-
-    await prisma.app_users.update({
-      where: {
-        id: user.id
-      },
-      data: {
-        last_login_at: new Date()
-      }
-    });
-
-    // =====================================================
-    // IDENTIFICAR ROL DEL USUARIO
+    // IDENTIFICAR ROL DESDE LA BASE DE DATOS
     // =====================================================
 
     const rolesUsuario =
@@ -361,39 +292,31 @@ authRouter.post('/login', async (req: Request, res: Response) => {
       (ur) => ur.roles.name
     );
 
-    const primerRolCode =
-      rolesCodes[0] ||
-      (user.employee_id ? 'EXECUTIVE' : 'CUSTOMER');
+    const primerRolCode = rolesCodes[0];
 
-    let rolNormalizado = 'EJECUTIVO';
+    // No asignar roles por defecto.
+    if (!primerRolCode) {
+      return res.status(403).json({
+        error: 'La cuenta no tiene un rol asignado en la base de datos.'
+      });
+    }
 
-    if (
-      primerRolCode === 'ADMIN' ||
-      primerRolCode === 'ADMINISTRADOR'
-    ) {
-      rolNormalizado = 'ADMIN';
-    } else if (primerRolCode === 'SUPERVISOR') {
-      rolNormalizado = 'SUPERVISOR';
-    } else if (
-      primerRolCode === 'CASHIER' ||
-      primerRolCode === 'CAJERO'
-    ) {
-      rolNormalizado = 'CAJERO';
-    } else if (
-      primerRolCode === 'ROUTING' ||
-      primerRolCode === 'RECEPTION'
-    ) {
-      rolNormalizado = 'RECEPCION';
-    } else if (
-      primerRolCode === 'CUSTOMER' ||
-      primerRolCode === 'CLIENTE'
-    ) {
-      rolNormalizado = 'CLIENTE';
-    } else if (
-      primerRolCode === 'EXECUTIVE' ||
-      primerRolCode === 'EJECUTIVO'
-    ) {
-      rolNormalizado = 'EJECUTIVO';
+    const rolNormalizado = normalizarRol(primerRolCode);
+
+    if (!rolNormalizado) {
+      return res.status(403).json({
+        error: 'La cuenta tiene un rol no reconocido.'
+      });
+    }
+
+    // =====================================================
+    // VALIDAR RELACIÓN DEL CLIENTE
+    // =====================================================
+
+    if (rolNormalizado === 'CLIENTE' && !user.customer_id) {
+      return res.status(403).json({
+        error: 'La cuenta no está vinculada a un cliente registrado.'
+      });
     }
 
     // =====================================================
@@ -401,7 +324,13 @@ authRouter.post('/login', async (req: Request, res: Response) => {
     // =====================================================
 
     const nombreCompleto = user.employees
-      ? `${user.employees.first_name} ${user.employees.paternal_surname}`
+      ? [
+          user.employees.first_name,
+          user.employees.paternal_surname,
+          user.employees.maternal_surname
+        ]
+          .filter(Boolean)
+          .join(' ')
       : user.customers
         ? [
             user.customers.first_name,
@@ -412,6 +341,21 @@ authRouter.post('/login', async (req: Request, res: Response) => {
             .filter(Boolean)
             .join(' ')
         : user.username;
+
+    // =====================================================
+    // ACTUALIZAR ÚLTIMO INICIO DE SESIÓN
+    // =====================================================
+
+    await prisma.app_users.update({
+      where: {
+        id: user.id
+      },
+      data: {
+        last_login_at: new Date()
+      }
+    });
+
+    intentosFallidos.delete(credencial);
 
     // =====================================================
     // RESPUESTA AL FRONTEND

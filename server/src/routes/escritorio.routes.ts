@@ -287,11 +287,12 @@ escritorioRouter.get('/clientes', async (req: Request, res: Response) => {
  * 1. Cliente con estado PENDING.
  * 2. Usuario de acceso deshabilitado.
  * 3. Contraseña cifrada.
- * 4. Ingresos.
- * 5. Documentos.
- * 6. Cuenta bancaria.
- * 7. Programa de lealtad.
- * 8. Auditoría.
+ * 4. Asignación automática del rol CLIENTE.
+ * 5. Ingresos.
+ * 6. Documentos.
+ * 7. Cuenta bancaria.
+ * 8. Programa de lealtad.
+ * 9. Auditoría.
  *
  * El administrador deberá aprobar el registro para habilitar
  * el acceso del cliente.
@@ -477,7 +478,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
           `CTE-${anio}-${String(customerSequence).padStart(4, '0')}`;
       }
 
-      // 2. Crear cliente como PENDIENTE.
+      // 2. Crear cliente como PENDING.
       const nuevoCliente = await tx.customers.create({
         data: {
           customer_number: customerNumber,
@@ -494,7 +495,6 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
       });
 
       // 3. Crear usuario de acceso deshabilitado.
-      // Se habilitará cuando el administrador apruebe al cliente.
       const nuevoUsuario = await tx.app_users.create({
         data: {
           username: emailTrim,
@@ -505,7 +505,31 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
         }
       });
 
-      // 4. Registrar ingresos.
+      // 4. Asignar automáticamente el rol CLIENTE.
+      const rolCliente = await tx.roles.findUnique({
+        where: {
+          code: 'CLIENTE'
+        },
+        select: {
+          id: true
+        }
+      });
+
+      if (!rolCliente) {
+        throw new Error(
+          'No existe el rol CLIENTE en la tabla roles. No se pudo crear la cuenta.'
+        );
+      }
+
+      await tx.app_user_roles.create({
+        data: {
+          user_id: nuevoUsuario.id,
+          role_id: rolCliente.id,
+          assigned_by: userId
+        }
+      });
+
+      // 5. Registrar ingresos.
       if (
         ingreso !== undefined &&
         ingreso !== null &&
@@ -527,7 +551,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
         });
       }
 
-      // 5. Registrar documentos.
+      // 6. Registrar documentos.
       if (documentos && typeof documentos === 'object') {
         const docEntries = [
           { key: 'ine', type: 'INE' as const },
@@ -556,7 +580,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
         }
       }
 
-      // 6. Localizar producto de depósito.
+      // 7. Localizar producto de depósito.
       let productoCuenta = await tx.financial_products.findFirst({
         where: {
           product_type: 'DEPOSIT_ACCOUNT',
@@ -578,7 +602,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
         });
       }
 
-      // 7. Generar número de cuenta.
+      // 8. Generar número de cuenta.
       let nextSeq = BigInt(customerSequence);
 
       try {
@@ -605,9 +629,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
       const numeroCuenta =
         `CTA${anioCorto}${String(nextSeq).padStart(10, '0')}`;
 
-      // 8. Crear cuenta bancaria.
-      // La cuenta se conserva en estado ACTIVE como en el flujo original.
-      // Las operaciones deben validar que el cliente esté ACTIVE.
+      // 9. Crear cuenta bancaria.
       const cuentaCreada = await tx.accounts.create({
         data: {
           account_number: numeroCuenta,
@@ -619,7 +641,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
         }
       });
 
-      // 9. Inscribir al programa de lealtad.
+      // 10. Inscribir al programa de lealtad.
       await tx.loyalty_accounts.upsert({
         where: {
           customer_id: nuevoCliente.id
@@ -632,7 +654,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
         }
       });
 
-      // 10. Auditoría.
+      // 11. Auditoría.
       await tx.audit_logs.create({
         data: {
           actor_user_id: userId,
@@ -643,6 +665,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
             cliente: `${first_name} ${paternal_surname}`,
             numeroCuenta: cuentaCreada.account_number,
             usuarioId: nuevoUsuario.id.toString(),
+            rol: 'CLIENTE',
             rfc: rfcTrim,
             curp: curpTrim,
             status: 'PENDING',
