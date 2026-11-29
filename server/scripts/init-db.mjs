@@ -42,7 +42,8 @@ const possiblePaths = [
   'mysql',
   'C:\\Program Files\\MySQL\\MySQL Server 8.0\\bin\\mysql.exe',
   'C:\\Program Files\\MySQL\\MySQL Server 8.4\\bin\\mysql.exe',
-  'C:\\Program Files (x86)\\MySQL\\MySQL Server 8.0\\bin\\mysql.exe'
+  'C:\\Program Files (x86)\\MySQL\\MySQL Server 8.0\\bin\\mysql.exe',
+  'C:\\xampp\\mysql\\bin\\mysql.exe'
 ];
 
 let mysqlBin = null;

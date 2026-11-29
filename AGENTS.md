@@ -376,10 +376,10 @@ Esta guía permite a cualquier integrante del equipo reproducir y auditar los ca
 ### 10.2. Batería Automatizada de Pruebas
 Con el backend encendido, ejecutar en una terminal:
 ```bash
-cd banco/server
-npx tsx scripts/test-nuevos-roles.ts
+cd server
+npm run test:all
 ```
-Verifica automáticamente los 15 requerimientos de negocio de Cajero, Recepción, Turnos, Puntos de Lealtad, Validación de Saldo y Portal del Socio.
+Verifica automáticamente las suites vigentes (`test-endpoints.ts`, `test-requerimientos.ts` y `test-auditoria-admin.ts`), incluyendo salud MySQL, Lealtad/Ahorro/Abonos, Caja, Cobranza, Productos, Promociones, Auditoría y Reportes con actor.
 
 ### 10.3. Flujos Manuales por Pantalla
 

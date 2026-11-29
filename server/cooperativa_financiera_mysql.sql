@@ -23,7 +23,8 @@
 --     configurables y no se inventan umbrales financieros/regulatorios.
 -- ============================================================================
 
-CREATE DATABASE IF NOT EXISTS cooperativa_financiera
+DROP DATABASE IF EXISTS cooperativa_financiera;
+CREATE DATABASE cooperativa_financiera
   CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE cooperativa_financiera;
 

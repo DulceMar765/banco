@@ -105,11 +105,14 @@ export default function CatalogosAdmin() {
           stock: Number(stockCat) || 20,
         }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setNombreCat("");
         setDescCat("");
         setMostrarFormCat(false);
         await cargarDatos();
+      } else {
+        alert(data.error || "No se pudo crear el artículo de catálogo.");
       }
     } catch (err) {
       console.error("Error al crear catálogo:", err);
@@ -129,12 +132,15 @@ export default function CatalogosAdmin() {
           activa: true,
         }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setNombreTemp("");
         setInicioTemp("");
         setFinTemp("");
         setMostrarFormTemp(false);
         await cargarDatos();
+      } else {
+        alert(data.error || "No se pudo crear la temporada.");
       }
     } catch (err) {
       console.error("Error al crear temporada:", err);
@@ -357,12 +363,16 @@ export default function CatalogosAdmin() {
                 />
                 <input
                   type="date"
+                  min="2000-01-01"
+                  max="2100-12-31"
                   value={inicioTemp}
                   onChange={(e) => setInicioTemp(e.target.value)}
                   style={{ padding: "10px", borderRadius: "8px", border: "1px solid #d6cfc7" }}
                 />
                 <input
                   type="date"
+                  min={inicioTemp || "2000-01-01"}
+                  max="2100-12-31"
                   value={finTemp}
                   onChange={(e) => setFinTemp(e.target.value)}
                   style={{ padding: "10px", borderRadius: "8px", border: "1px solid #d6cfc7" }}
