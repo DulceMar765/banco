@@ -146,6 +146,7 @@ model branches {
   address          String?            @db.VarChar(255)
   phone            String?            @db.VarChar(25)
   is_active        Boolean            @default(true)
+  settings_json    Json?
   created_at       DateTime           @default(now()) @db.Timestamp(0)
   cashier_sessions cashier_sessions[]
   employees        employees[]

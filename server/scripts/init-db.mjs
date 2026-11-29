@@ -71,12 +71,19 @@ if (!mysqlBin) {
 try {
   console.log('⏳ Ejecutando cooperativa_financiera_mysql.sql (tablas, catálogos, triggers y procedimientos)...');
   
-  // Construir comando para ejecutar el SQL
-  // Se usa --default-character-set=utf8mb4 para preservar tildes y caracteres especiales
-  const passArg = password ? `-p"${password}"` : '';
-  const cmd = `${mysqlBin} -h ${host} -P ${port} -u ${user} ${passArg} --default-character-set=utf8mb4 < "${sqlFilePath}"`;
+  // Construir comando para ejecutar el SQL sin exponer ni romper contraseñas con caracteres especiales
+  const decodedPassword = password ? decodeURIComponent(password) : '';
+  const decodedUser = decodeURIComponent(user);
+  const cmd = `${mysqlBin} -h ${host} -P ${port} -u "${decodedUser}" --default-character-set=utf8mb4 < "${sqlFilePath}"`;
 
-  execSync(cmd, { stdio: 'inherit', shell: true });
+  execSync(cmd, {
+    stdio: 'inherit',
+    shell: true,
+    env: {
+      ...process.env,
+      ...(decodedPassword ? { MYSQL_PWD: decodedPassword } : {})
+    }
+  });
   console.log('✅ Archivo SQL ejecutado con éxito en MySQL.');
 
   console.log('🔄 Sincronizando modelos con Prisma (db pull)...');

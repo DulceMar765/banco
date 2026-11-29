@@ -26,7 +26,7 @@ type ProductoItem = {
   id: string;
   codigo: string;
   nombre: string;
-  tipo: "Ahorro" | "Crédito" | "Servicios";
+  tipo: "Ahorro" | "Crédito" | "Inversión" | "Servicios";
   descripcion: string;
   montoMinimo: number;
   montoMaximo: number;
@@ -87,10 +87,89 @@ function ProductosAdmin() {
   };
 
   const handleGuardarProducto = async () => {
-    if (!nombreForm.trim() || !tipoForm) {
+    const nombreLimpio = nombreForm.trim();
+    const descripcionLimpia = descripcionForm.trim();
+
+    if (
+      nombreLimpio.length < 3 ||
+      nombreLimpio.length > 160 ||
+      !/[a-zA-ZáéíóúÁÉÍÓÚñÑüÜ]{3,}/.test(nombreLimpio)
+    ) {
       setMensaje({
         tipo: "error",
-        texto: "Por favor completa el nombre y selecciona el tipo de producto.",
+        texto:
+          "Ingresa un nombre de producto válido (entre 3 y 160 caracteres con letras).",
+      });
+      return;
+    }
+
+    if (!tipoForm) {
+      setMensaje({
+        tipo: "error",
+        texto: "Selecciona el tipo de producto financiero.",
+      });
+      return;
+    }
+
+    if (
+      descripcionLimpia.length < 10 ||
+      !/[a-zA-ZáéíóúÁÉÍÓÚñÑüÜ]{3,}/.test(descripcionLimpia)
+    ) {
+      setMensaje({
+        tipo: "error",
+        texto:
+          "Ingresa una descripción clara de al menos 10 caracteres.",
+      });
+      return;
+    }
+
+    const minNum = Number(montoMinForm);
+    const maxNum = Number(montoMaxForm);
+    const tasaNum = Number(tasaForm);
+
+    if (
+      montoMinForm.trim() === "" ||
+      !Number.isFinite(minNum) ||
+      minNum <= 0
+    ) {
+      setMensaje({
+        tipo: "error",
+        texto: "El monto mínimo es obligatorio y debe ser mayor a $0.00.",
+      });
+      return;
+    }
+
+    if (
+      montoMaxForm.trim() === "" ||
+      !Number.isFinite(maxNum) ||
+      maxNum < minNum
+    ) {
+      setMensaje({
+        tipo: "error",
+        texto:
+          "El monto máximo es obligatorio y debe ser mayor o igual al monto mínimo.",
+      });
+      return;
+    }
+
+    if (
+      tasaForm.trim() === "" ||
+      !Number.isFinite(tasaNum) ||
+      tasaNum <= 0 ||
+      tasaNum > 100
+    ) {
+      setMensaje({
+        tipo: "error",
+        texto:
+          "La tasa de interés anual es obligatoria y debe ubicarse entre 0.01% y 100%.",
+      });
+      return;
+    }
+
+    if (!plazoForm) {
+      setMensaje({
+        tipo: "error",
+        texto: "Selecciona el plazo aplicable al producto.",
       });
       return;
     }
@@ -102,13 +181,13 @@ function ProductosAdmin() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          nombre: nombreForm.trim(),
+          nombre: nombreLimpio,
           tipo: tipoForm,
-          descripcion: descripcionForm.trim(),
-          montoMinimo: montoMinForm ? Number(montoMinForm) : 500,
-          montoMaximo: montoMaxForm ? Number(montoMaxForm) : 100000,
-          tasaInteres: tasaForm ? Number(tasaForm) : 5.0,
-          plazo: plazoForm || "Anual",
+          descripcion: descripcionLimpia,
+          montoMinimo: minNum,
+          montoMaximo: maxNum,
+          tasaInteres: tasaNum,
+          plazo: plazoForm,
           estado: estadoForm,
         }),
       });
@@ -303,6 +382,7 @@ function ProductosAdmin() {
                     <option value="Todos">Todos los tipos</option>
                     <option value="Ahorro">Ahorro</option>
                     <option value="Crédito">Crédito</option>
+                    <option value="Inversión">Inversión</option>
                     <option value="Servicios">Servicios</option>
                   </select>
                 </div>
@@ -468,6 +548,7 @@ function ProductosAdmin() {
 
                       <option value="Ahorro">Ahorro</option>
                       <option value="Crédito">Crédito</option>
+                      <option value="Inversión">Inversión</option>
                       <option value="Servicios">Servicios</option>
                     </select>
                   </div>

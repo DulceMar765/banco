@@ -7,12 +7,13 @@ import PanelCajero from './pages/cajero/PanelCajero'
 import Recepcion from './pages/recepcion/Recepcion'
 import Cliente from './pages/cliente/Cliente'
 import Administrador from './pages/admin/Administrador'
-import type { Usuario } from './services/auth'
+import { cerrarSesion, getSesionActual, type Usuario } from './services/auth'
 
 function App() {
-  const [usuario, setUsuario] = useState<Usuario | null>(null)
+  const [usuario, setUsuario] = useState<Usuario | null>(() => getSesionActual())
 
   const handleLogout = () => {
+    cerrarSesion()
     setUsuario(null)
   }
 
@@ -24,7 +25,7 @@ function App() {
     return <Administrador onLogout={handleLogout} />
   }
 
-  if (usuario.rol === 'supervisor') {
+  if (usuario.rol === 'supervisor' || usuario.rol === 'cobranza') {
     return <PanelSupervisor onLogout={handleLogout} />
   }
 

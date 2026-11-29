@@ -465,9 +465,11 @@ function Trabajadores() {
                         Seleccionar puesto
                       </option>
                       <option value="supervisor">Supervisor</option>
-                      <option value="escritorio">Escritorio</option>
+                      <option value="escritorio">Escritorio (Ejecutivo)</option>
                       <option value="cajero">Cajero</option>
-                      <option value="recepcion">Recepción</option>
+                      <option value="recepcion">Recepción / Canalización</option>
+                      <option value="cobranza">Cobranza</option>
+                      <option value="administrador">Administrador</option>
                     </select>
                   </div>
 

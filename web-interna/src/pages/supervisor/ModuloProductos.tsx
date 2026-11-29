@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import './ModuloProductos.css'
 
-type TipoProducto = 'Ahorro' | 'Inversión' | 'Otro'
+type TipoProducto = 'Ahorro' | 'Inversión' | 'Crédito' | 'Servicios' | 'Otro'
 type EstadoProducto = 'Activo' | 'Inactivo'
 
 type Producto = {
@@ -302,7 +302,8 @@ export default function ModuloProductos({ onVolver }: Props) {
             <option value="Todos">Todos los tipos</option>
             <option value="Ahorro">Ahorro</option>
             <option value="Inversión">Inversión</option>
-            <option value="Otro">Otros</option>
+            <option value="Crédito">Crédito</option>
+            <option value="Servicios">Servicios</option>
           </select>
 
           <select
@@ -489,7 +490,8 @@ export default function ModuloProductos({ onVolver }: Props) {
                 >
                   <option value="Ahorro">Cuenta de ahorro</option>
                   <option value="Inversión">Cuenta de inversión</option>
-                  <option value="Otro">Otro producto</option>
+                  <option value="Crédito">Crédito / Préstamo</option>
+                  <option value="Servicios">Servicios financieros</option>
                 </select>
               </label>
 

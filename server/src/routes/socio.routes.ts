@@ -3,6 +3,7 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma.js';
 import { PROJECT_PARAMETERS } from '../config/parameters.js';
 import { serializeData } from '../utils/serializer.js';
+import { isAreaCatalogAvailable } from '../utils/systemState.js';
 
 export const socioRouter = Router();
 
@@ -14,21 +15,32 @@ export const socioRouter = Router();
  * a un expediente de cliente ACTIVE.
  */
 async function obtenerClienteObjetivo(req: Request) {
+  const rawCustomerId = req.headers['x-customer-id'];
   const rawEmail =
     req.headers['x-customer-email'] || req.query.email || '';
 
   const email = String(rawEmail).trim().toLowerCase();
+  const customerIdStr = String(rawCustomerId || '').trim();
 
-  if (!email) {
+  if (!email && !/^\d+$/.test(customerIdStr)) {
     return null;
+  }
+
+  const orConditions: any[] = [];
+  if (email) {
+    orConditions.push(
+      { email },
+      { username: email },
+      { customers: { email } }
+    );
+  }
+  if (/^\d+$/.test(customerIdStr)) {
+    orConditions.push({ customer_id: BigInt(customerIdStr) });
   }
 
   const appUser = await prisma.app_users.findFirst({
     where: {
-      OR: [
-        { email },
-        { username: email }
-      ],
+      OR: orConditions,
       is_enabled: true
     },
     include: {
@@ -435,11 +447,40 @@ socioRouter.get('/productos', async (req: Request, res: Response) => {
       comentario: solicitud.decision_comment
     }));
 
+    // CATÁLOGO OFICIAL DE PRODUCTOS VIGENTES CONFIGURADOS EN ADMINISTRACIÓN
+    const catalogoActivoClientes = await isAreaCatalogAvailable('Clientes');
+    const catalogoProductosRaw = catalogoActivoClientes
+      ? await prisma.financial_products.findMany({
+          where: { is_active: true },
+          orderBy: { id: 'desc' }
+        })
+      : [];
+
+    const catalogoDisponible = catalogoProductosRaw.map((p) => ({
+      id: p.id.toString(),
+      codigo: p.code,
+      nombre: p.name,
+      tipo:
+        p.product_type === 'LOAN'
+          ? 'Crédito'
+          : p.product_type === 'INVESTMENT'
+          ? 'Inversión'
+          : p.product_type === 'INSURANCE'
+          ? 'Servicios'
+          : 'Ahorro',
+      descripcion: p.description || 'Producto financiero oficial de BANUAT.',
+      montoMinimo: Number(p.minimum_amount || 0),
+      montoMaximo: Number(p.maximum_amount || 150000),
+      tasa: `${Number((Number(p.default_annual_rate || 0) * 100).toFixed(2))}% anual`
+    }));
+
     return res.json(
       serializeData({
         cuentas,
         prestamos,
-        solicitudes
+        solicitudes,
+        catalogoDisponible,
+        catalogoHabilitado: catalogoActivoClientes
       })
     );
   } catch (error: any) {
@@ -585,13 +626,31 @@ socioRouter.get('/beneficios', async (req: Request, res: Response) => {
       'Talleres y eventos gratuitos de educación financiera cooperativa.'
     ];
 
+    const catalogoHabilitado = await isAreaCatalogAvailable('Clientes');
+    const promocionesVigentesRaw = catalogoHabilitado
+      ? await prisma.promotions.findMany({
+          where: { status: 'ACTIVE' },
+          orderBy: { starts_at: 'desc' }
+        })
+      : [];
+
+    const promocionesVigentes = promocionesVigentesRaw.map((p) => ({
+      id: p.id.toString(),
+      titulo: p.title,
+      descripcion: p.message,
+      inicio: p.starts_at.toISOString().split('T')[0],
+      fin: p.ends_at.toISOString().split('T')[0]
+    }));
+
     return res.json(
       serializeData({
         puntosActuales: puntos,
         valorEnEfectivoMxn: valorMxn,
         reglaConversion: '100 puntos = $1.00 MXN',
         segmentosRendimiento,
-        beneficiosCooperativa
+        beneficiosCooperativa,
+        promocionesVigentes,
+        catalogoHabilitado
       })
     );
   } catch (error: any) {

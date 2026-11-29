@@ -1,28 +1,44 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma.js';
 import { serializeData } from '../utils/serializer.js';
+import { isAreaCatalogAvailable } from '../utils/systemState.js';
 
 export const catalogosRouter = Router();
 
 /**
  * GET /api/catalogos/temporadas
  * Retorna las temporadas de catálogo con sus promociones activas (ModuloCatalogos.tsx).
+ * Respeta la disponibilidad configurada para el área Supervisor.
  */
 catalogosRouter.get('/temporadas', async (_req: Request, res: Response) => {
   try {
-    const temporadas = await prisma.catalog_seasons.findMany({
-      orderBy: { starts_on: 'desc' }
-    });
+    const disponible = await isAreaCatalogAvailable('Supervisor');
+    if (!disponible) {
+      return res.json([]);
+    }
+
+    const [temporadas, promosActivas] = await Promise.all([
+      prisma.catalog_seasons.findMany({
+        include: { loyalty_catalog_items: true },
+        orderBy: { starts_on: 'desc' }
+      }),
+      prisma.promotions.findMany({
+        where: { status: 'ACTIVE' },
+        orderBy: { starts_at: 'desc' }
+      })
+    ]);
 
     const resultado = temporadas.map((t) => ({
       id: t.id.toString(),
       nombre: t.name,
-      descripcion: `Catálogo de temporada vigente ${t.name}`,
+      descripcion: `Catálogo de temporada vigente ${t.name} (${t.loyalty_catalog_items.length} recompensas)`,
       temporada: t.name,
       inicio: t.starts_on.toISOString().split('T')[0],
       fin: t.ends_on.toISOString().split('T')[0],
       estado: t.is_active ? 'Publicado' : 'Inactivo',
-      promociones: []
+      promociones: promosActivas
+        .filter((p) => p.starts_at <= t.ends_on && p.ends_at >= t.starts_on)
+        .map((p) => p.title)
     }));
 
     res.json(serializeData(resultado));
@@ -49,9 +65,14 @@ catalogosRouter.get('/sucursales', async (_req: Request, res: Response) => {
 /**
  * GET /api/catalogos/turnos
  * Tipos de turnos y prioridades de atención (RF-06 a RF-08).
+ * Respeta la disponibilidad configurada para Recepción.
  */
 catalogosRouter.get('/turnos', async (_req: Request, res: Response) => {
   try {
+    const disponible = await isAreaCatalogAvailable('Recepción');
+    if (!disponible) {
+      return res.json([]);
+    }
     const turnos = await prisma.turn_types.findMany();
     res.json(serializeData(turnos));
   } catch (error: any) {
@@ -61,10 +82,16 @@ catalogosRouter.get('/turnos', async (_req: Request, res: Response) => {
 
 /**
  * GET /api/catalogos/beneficios
- * Apartado institucional basado exclusivamente en promociones vigentes.
+ * Apartado institucional basado en promociones vigentes.
+ * Respeta la disponibilidad configurada para Clientes.
  */
 catalogosRouter.get('/beneficios', async (_req: Request, res: Response) => {
   try {
+    const disponible = await isAreaCatalogAvailable('Clientes');
+    if (!disponible) {
+      return res.json([]);
+    }
+
     const ahora = new Date();
     const beneficios = await prisma.promotions.findMany({
       where: {
@@ -75,13 +102,17 @@ catalogosRouter.get('/beneficios', async (_req: Request, res: Response) => {
       orderBy: { starts_at: 'asc' }
     });
 
-    res.json(serializeData(beneficios.map((beneficio) => ({
-      id: beneficio.id.toString(),
-      titulo: beneficio.title,
-      descripcion: beneficio.message,
-      vigenciaDesde: beneficio.starts_at,
-      vigenciaHasta: beneficio.ends_at
-    }))));
+    res.json(
+      serializeData(
+        beneficios.map((beneficio) => ({
+          id: beneficio.id.toString(),
+          titulo: beneficio.title,
+          descripcion: beneficio.message,
+          vigenciaDesde: beneficio.starts_at,
+          vigenciaHasta: beneficio.ends_at
+        }))
+      )
+    );
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }

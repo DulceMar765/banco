@@ -83,6 +83,15 @@ clientesRouter.get('/', async (req: Request, res: Response) => {
         .filter(Boolean)
         .join(' ');
 
+      const estadoLegible =
+        c.status === 'ACTIVE'
+          ? 'Activo'
+          : c.status === 'BLOCKED'
+          ? 'Suspendido'
+          : c.status === 'REJECTED'
+          ? 'Rechazado'
+          : 'En revisión';
+
       return {
         id: c.id.toString(),
         nombre: nombreCompleto,
@@ -94,7 +103,8 @@ clientesRouter.get('/', async (req: Request, res: Response) => {
         ingresos,
         gastos,
         otrasDeudas,
-        estado: c.status === 'ACTIVE' ? 'Activo' : c.status,
+        estado: estadoLegible,
+        statusRaw: c.status,
         productos
       };
     });

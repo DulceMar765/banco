@@ -29,6 +29,7 @@ import PromocionesAdmin from "./PromocionesAdmin";
 import ReportesAdmin from "./ReportesAdmin";
 import AuditoriaAdmin from "./AuditoriaAdmin";
 import ConfiguracionAdmin from "./ConfiguracionAdmin";
+import { getSesionActual } from "../../services/auth";
 
 type ModuloAdministrador =
   | "Inicio"
@@ -227,8 +228,8 @@ function Administrador({ onLogout }: AdministradorProps) {
             </div>
 
             <div className="ad-profile-info">
-              <strong>Administrador</strong>
-              <span>Cuenta administrativa</span>
+              <strong>{getSesionActual()?.nombre || "Administrador"}</strong>
+              <span>{getSesionActual()?.correo || "Cuenta administrativa"}</span>
             </div>
           </div>
 

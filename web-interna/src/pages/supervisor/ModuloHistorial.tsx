@@ -56,16 +56,22 @@ export default function ModuloHistorial({
       .then((data: any[]) => {
         if (!activo || !Array.isArray(data)) return;
         const mapeadas: Operacion[] = data.map((d, idx) => ({
-          id: Number(d.id) || idx + 1,
+          id: idx + 1,
           fecha: d.fecha || new Date().toISOString().split('T')[0],
-          hora: '12:00',
-          modulo: d.puesto === 'Caja' ? 'Caja' : 'Escritorio',
+          hora: d.hora || '12:00',
+          modulo: d.modulo || (d.puesto === 'Caja' ? 'Pagos' : 'Clientes'),
           operacion: d.actividad || 'Atención a socio',
-          descripcion: `${d.actividad || 'Operación'} para ${d.cliente || 'socio'}.`,
-          usuario: d.empleado || 'Carlos Ramírez',
+          descripcion: `${d.actividad || 'Operación'} · Actor: ${d.empleado || 'Personal BANUAT'} (${d.rolActor || d.puesto || 'Sucursal'}).`,
+          usuario: d.empleado || 'Personal BANUAT',
           cliente: d.cliente || 'Persona atendida',
-          resultado: d.resultado === 'Pendiente' ? 'Pendiente' : 'Completada',
-          referencia: `OP-${String(d.id || idx + 1).padStart(3, '0')}`,
+          resultado:
+            d.resultado === 'Pendiente'
+              ? 'Pendiente'
+              : d.resultado === 'Rechazado'
+              ? 'Rechazada'
+              : 'Completada',
+          referencia:
+            d.referencia || `OP-${String(d.id || idx + 1).padStart(3, '0')}`,
         }));
         setOperaciones(mapeadas);
       })

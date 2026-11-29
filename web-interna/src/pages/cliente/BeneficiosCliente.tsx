@@ -34,12 +34,22 @@ export default function BeneficiosCliente() {
     reglaConversion: string;
     segmentosRendimiento: any[];
     beneficiosCooperativa: string[];
+    promocionesVigentes?: {
+      id: string;
+      titulo: string;
+      descripcion: string;
+      inicio: string;
+      fin: string;
+    }[];
+    catalogoHabilitado?: boolean;
   }>({
-    puntosActuales: 15000,
-    valorEnEfectivoMxn: 150,
+    puntosActuales: 0,
+    valorEnEfectivoMxn: 0,
     reglaConversion: "100 puntos = $1.00 MXN",
     segmentosRendimiento: [],
     beneficiosCooperativa: [],
+    promocionesVigentes: [],
+    catalogoHabilitado: true,
   });
 
   useEffect(() => {
@@ -116,7 +126,20 @@ export default function BeneficiosCliente() {
     },
   ];
 
-  const beneficiosFiltrados = beneficios.filter(
+  const promocionesDinamicas = (datosBeneficios.promocionesVigentes || []).map(
+    (promo, idx) => ({
+      id: 100 + idx,
+      titulo: promo.titulo,
+      descripcion: `${promo.descripcion} (Vigencia: ${promo.inicio} al ${promo.fin})`,
+      categoria: "Promociones" as CategoriaBeneficio,
+      icono: Sparkles,
+      clase: "verde",
+    })
+  );
+
+  const beneficiosCombinados = [...promocionesDinamicas, ...beneficios];
+
+  const beneficiosFiltrados = beneficiosCombinados.filter(
     (beneficio) =>
       categoriaActiva === "Todos" ||
       beneficio.categoria === categoriaActiva

@@ -73,26 +73,67 @@ const tramitesOficiales: TramiteRequisitos[] = [
 const RequisitosRecepcion = () => {
   const [busqueda, setBusqueda] = useState("");
   const [tramites, setTramites] = useState<TramiteRequisitos[]>(tramitesOficiales);
+  const [catalogoPausado, setCatalogoPausado] = useState(false);
 
   useEffect(() => {
-    // Si la API de catálogo de trámites está disponible, sincronizar
-    fetch(getApiUrl("/api/turnos/catalogo-tramites"))
-      .then((res) => res.json())
-      .then((data) => {
-        const catalogo = Array.isArray(data) ? data : data?.catalogo;
-        if (Array.isArray(catalogo) && catalogo.length > 0) {
-          const actualizados = catalogo.map((t: any) => {
-            const encontrado = tramitesOficiales.find((o) => o.codigo === t.codigo);
-            return {
-              codigo: t.codigo,
-              nombre: t.nombre,
-              area: t.areaLabel || t.areaDestino || "Sucursal",
-              prioridad: t.prioridad,
-              documentos: encontrado ? encontrado.documentos : ["Identificación oficial vigente", "Documentos de respaldo"],
-            };
-          });
-          setTramites(actualizados);
+    Promise.all([
+      fetch(getApiUrl("/api/turnos/catalogo-tramites")).then((r) => r.json()),
+      fetch(getApiUrl("/api/productos")).then((r) => (r.ok ? r.json() : [])),
+    ])
+      .then(([dataTramites, dataProductos]) => {
+        const catalogo = Array.isArray(dataTramites)
+          ? dataTramites
+          : dataTramites?.catalogo;
+
+        if (Array.isArray(catalogo) && catalogo.length === 0) {
+          setCatalogoPausado(true);
+          setTramites([]);
+          return;
         }
+
+        setCatalogoPausado(false);
+        const baseTramites: TramiteRequisitos[] =
+          Array.isArray(catalogo) && catalogo.length > 0
+            ? catalogo.map((t: any) => {
+                const encontrado = tramitesOficiales.find(
+                  (o) => o.codigo === t.codigo
+                );
+                return {
+                  codigo: t.codigo,
+                  nombre: t.nombre,
+                  area: t.areaLabel || t.areaDestino || "Sucursal",
+                  prioridad: t.prioridad,
+                  documentos: encontrado
+                    ? encontrado.documentos
+                    : [
+                        "Identificación oficial vigente",
+                        "Comprobante de domicilio reciente",
+                      ],
+                };
+              })
+            : tramitesOficiales;
+
+        const productosActivos: TramiteRequisitos[] = Array.isArray(
+          dataProductos
+        )
+          ? dataProductos
+              .filter((p: any) => p.estado === "Activo")
+              .map((p: any) => ({
+                codigo: p.codigo || `PRD-${p.id}`,
+                nombre: `Producto vigente: ${p.nombre} (${p.tipo})`,
+                area: "Escritorio / Ejecutivo",
+                prioridad: p.tipo === "Crédito" ? 10 : 8,
+                documentos: String(
+                  p.requisitos ||
+                    "Identificación oficial vigente, Comprobante de domicilio"
+                )
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              }))
+          : [];
+
+        setTramites([...baseTramites, ...productosActivos]);
       })
       .catch((err) => console.error("Error sincronizando catálogo:", err));
   }, []);
@@ -181,10 +222,16 @@ const RequisitosRecepcion = () => {
               <FileText size={34} />
             </div>
 
-            <h3>No hay requisitos disponibles</h3>
+            <h3>
+              {catalogoPausado
+                ? "Catálogo temporalmente deshabilitado por Administración"
+                : "No hay requisitos disponibles"}
+            </h3>
 
             <p>
-              No se encontraron trámites que coincidan con el término de búsqueda.
+              {catalogoPausado
+                ? "La consulta de catálogos para el área de Recepción fue pausada temporalmente desde Administración."
+                : "No se encontraron trámites que coincidan con el término de búsqueda."}
             </p>
           </div>
         ) : (

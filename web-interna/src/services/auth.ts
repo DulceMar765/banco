@@ -5,6 +5,7 @@ export type Rol =
   | 'ejecutivo'
   | 'cajero'
   | 'recepcion'
+  | 'cobranza'
   | 'admin';
 
 export type Usuario = {
@@ -91,6 +92,9 @@ export async function iniciarSesion(
 
       CAJERO: 'cajero',
       CASHIER: 'cajero',
+
+      COBRANZA: 'cobranza',
+      COLLECTIONS: 'cobranza',
 
       EJECUTIVO: 'ejecutivo',
       EXECUTIVE: 'ejecutivo'
@@ -219,12 +223,17 @@ export function fetchSocio(
 
   const headers = new Headers(init?.headers || {});
 
+  if (sesion?.id) {
+    headers.set('x-user-id', sesion.id);
+  }
+
   if (sesion?.rol === 'cliente' && sesion.customerId) {
     headers.set('x-customer-id', sesion.customerId);
   }
 
   if (sesion?.correo) {
     headers.set('x-customer-email', sesion.correo);
+    headers.set('x-user-email', sesion.correo);
   }
 
   return fetch(getApiUrl(url), {
@@ -239,3 +248,56 @@ export function fetchSocio(
 export function cerrarSesion(): void {
   localStorage.removeItem(CLAVE_SESION);
 }
+
+/**
+ * Interceptor global de fetch para adjuntar identidad del actor autenticado
+ * (x-user-id, x-user-email, x-user-role) a todas las peticiones hacia la API.
+ */
+let fetchInterceptorInstalado = false;
+
+export function instalarInterceptorSesionFetch(): void {
+  if (typeof window === 'undefined' || fetchInterceptorInstalado) {
+    return;
+  }
+  fetchInterceptorInstalado = true;
+  const nativeFetch = window.fetch.bind(window);
+
+  window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    try {
+      const targetUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+          ? input.toString()
+          : input.url;
+
+      if (
+        targetUrl.startsWith(BASE_API_HOST) ||
+        targetUrl.startsWith('/api/')
+      ) {
+        const sesion = getSesionActual();
+        if (sesion?.id || sesion?.correo) {
+          const headers = new Headers(
+            init?.headers ||
+              (input instanceof Request ? input.headers : undefined)
+          );
+          if (sesion.id && !headers.has('x-user-id')) {
+            headers.set('x-user-id', sesion.id);
+          }
+          if (sesion.correo && !headers.has('x-user-email')) {
+            headers.set('x-user-email', sesion.correo);
+          }
+          if (sesion.rol && !headers.has('x-user-role')) {
+            headers.set('x-user-role', sesion.rol);
+          }
+          return nativeFetch(input, { ...init, headers });
+        }
+      }
+    } catch {
+      // Continuar con fetch nativo ante cualquier excepción
+    }
+    return nativeFetch(input, init);
+  };
+}
+
+instalarInterceptorSesionFetch();
