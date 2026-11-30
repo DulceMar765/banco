@@ -47,6 +47,33 @@ En `banco/web-interna`:
 npm install
 ```
 
+## Inicio de todo el proyecto con Docker
+
+Requiere Docker Desktop con Docker Compose. Desde la raiz del repositorio, crea el archivo local de variables y cambia las contrasenas de ejemplo:
+
+```powershell
+Copy-Item .env.docker.example .env.docker
+```
+
+Inicia MySQL, la API y la web:
+
+```powershell
+docker compose --env-file .env.docker up --build -d
+docker compose --env-file .env.docker ps
+```
+
+- Web interna: [http://localhost:5173](http://localhost:5173)
+- API: [http://localhost:3001/api/health](http://localhost:3001/api/health)
+- MySQL desde el equipo anfitrion: `127.0.0.1:3307` (configurable con `MYSQL_HOST_PORT`)
+
+En un volumen MySQL nuevo, Docker carga el esquema desde `server/cooperativa_financiera_mysql.sql`. Para agregar los datos de prueba y cuentas de roles, ejecuta el seeder una sola vez:
+
+```powershell
+docker compose --env-file .env.docker --profile seed run --rm seed
+```
+
+La base persiste en el volumen `mysql_data`; `docker compose down` lo conserva. **No uses `docker compose down -v` si necesitas conservar esos datos.** El esquema se carga solo al inicializar un volumen vacio; cambiar el SQL no modifica una base ya inicializada.
+
 ---
 
 ## 💻 Ejecución del Sistema en Desarrollo
