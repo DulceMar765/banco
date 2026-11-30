@@ -12,6 +12,20 @@ import {
 
 export const prestamosRouter = Router();
 
+function etiquetaEstadoSolicitud(status: string): string {
+  const labels: Record<string, string> = {
+    DRAFT: 'Borrador',
+    SUBMITTED: 'Pendiente',
+    UNDER_REVIEW: 'En revisión',
+    IN_REVIEW: 'En revisión',
+    APPROVED: 'Aprobado - Pendiente de desembolso',
+    DISBURSED: 'Desembolsado',
+    REJECTED: 'Rechazado',
+    CANCELLED: 'Cancelado'
+  };
+  return labels[status] || status;
+}
+
 type CuentaAhorroActiva = {
   balance: Prisma.Decimal;
   financial_products: {
@@ -340,6 +354,7 @@ prestamosRouter.get(
           rendimientoAhorro,
 
           estado: solicitud.status,
+          estadoEtiqueta: etiquetaEstadoSolicitud(solicitud.status),
 
           /*
            * INFORMACIÓN ECONÓMICA
@@ -619,6 +634,7 @@ prestamosRouter.post(
           id: approval.id.toString(),
 
           estado: decision,
+          estadoEtiqueta: etiquetaEstadoSolicitud(decision),
 
           tasaAutorizadaPct: tasaAutorizada,
           desembolsoHabilitado:
@@ -658,4 +674,115 @@ prestamosRouter.post(
   }
 );
 
+/**
+ * PATCH /api/prestamos/solicitudes-producto/:id/resolver
+ * Resuelve una solicitud de producto con actor Supervisor/Admin trazable.
+ */
+prestamosRouter.patch(
+  '/solicitudes-producto/:id/resolver',
+  async (req: Request, res: Response) => {
+    try {
+      if (!/^\d+$/.test(req.params.id) || BigInt(req.params.id) <= 0n) {
+        return res.status(400).json({
+          error: 'El identificador de la solicitud no es válido.'
+        });
+      }
+
+      const { aprobada, motivo } = req.body;
+      if (typeof aprobada !== 'boolean' || !String(motivo || '').trim()) {
+        return res.status(400).json({
+          error: 'Se requiere una resolución y una justificación.'
+        });
+      }
+      const comentario = String(motivo).trim();
+      if (comentario.length > 1000) {
+        return res.status(400).json({
+          error: 'La justificación no puede exceder 1000 caracteres.'
+        });
+      }
+
+      const applicationId = BigInt(req.params.id);
+      const application = await prisma.product_applications.findUnique({
+        where: { id: applicationId },
+        include: { financial_products: true }
+      });
+      if (!application) {
+        return res.status(404).json({
+          error: 'Solicitud de producto no encontrada.'
+        });
+      }
+      if (
+        application.status !== 'SUBMITTED' &&
+        application.status !== 'IN_REVIEW'
+      ) {
+        return res.status(409).json({
+          error: `La solicitud no puede resolverse porque su estado actual es ${application.status}.`
+        });
+      }
+
+      const actorId = await resolveActorUserId(req, {
+        fallbackRoleCodes: ['SUPERVISOR', 'ADMIN']
+      });
+      if (!actorId) {
+        return res.status(403).json({
+          error: 'No fue posible identificar al supervisor o administrador responsable.'
+        });
+      }
+
+      const actorRoles = await prisma.app_user_roles.findMany({
+        where: { user_id: actorId },
+        include: { roles: true }
+      });
+      if (!actorRoles.some(({ roles }) =>
+        roles.code === 'SUPERVISOR' || roles.code === 'ADMIN'
+      )) {
+        return res.status(403).json({
+          error: 'Solo Supervisor o Admin puede resolver solicitudes de producto.'
+        });
+      }
+
+      const status = aprobada ? 'APPROVED' : 'REJECTED';
+      const decidedAt = new Date();
+      const updated = await prisma.$transaction(async (tx) => {
+        await setMysqlSessionActor(tx, actorId);
+        return tx.product_applications.update({
+          where: { id: applicationId },
+          data: {
+            status,
+            handled_by_user_id: actorId,
+            decision_comment: comentario,
+            decided_at: decidedAt
+          },
+          include: {
+            customers: true,
+            financial_products: true
+          }
+        });
+      });
+
+      const esPrestamo =
+        updated.financial_products.product_type === 'LOAN';
+      return res.json(serializeData({
+        id: updated.id.toString(),
+        estado: updated.status,
+        estadoEtiqueta: etiquetaEstadoSolicitud(updated.status),
+        comentario: updated.decision_comment,
+        fechaResolucion: updated.decided_at,
+        realizadoPor: actorId.toString(),
+        desembolsoHabilitado: PROJECT_PARAMETERS.LOANS.DISBURSEMENTS_ENABLED,
+        estadoDesembolso:
+          aprobada && esPrestamo &&
+          !PROJECT_PARAMETERS.LOANS.DISBURSEMENTS_ENABLED
+            ? 'Autorizado - Pendiente de Desembolso'
+            : null
+      }));
+    } catch (error: any) {
+      const clean = sanitizeErrorMessage(
+        error,
+        'No se pudo resolver la solicitud de producto.'
+      );
+      return res.status(clean.status).json({ error: clean.message });
+    }
+  }
+);
 

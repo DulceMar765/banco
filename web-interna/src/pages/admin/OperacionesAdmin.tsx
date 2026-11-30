@@ -116,21 +116,21 @@ function OperacionesAdmin() {
       id: `P-${p.id}`,
       area: "Préstamos",
       titulo: `${p.folio} · ${p.producto} ($${Number(p.monto).toLocaleString("es-MX")} MXN)`,
-      subtitulo: `Socio: ${p.cliente} · Estado: ${p.estado}`,
+      subtitulo: `Socio: ${p.cliente} · Estado: ${p.estado} · Realizado por: ${p.realizadoPor || "Sistema"} (${p.puestoActor || "Operativo"})`,
       fecha: p.fecha,
     })),
     ...caja.slice(0, 3).map((c) => ({
       id: `C-${c.id}`,
       area: "Caja",
       titulo: `${c.referencia} · ${c.tipo} ($${Number(c.monto).toLocaleString("es-MX", { minimumFractionDigits: 2 })} MXN)`,
-      subtitulo: `Titular: ${c.cliente} · ${c.estado}`,
+      subtitulo: `Titular: ${c.cliente} · ${c.estado} · Realizado por: ${c.realizadoPor || "Sistema"} (${c.puestoActor || "Operativo"})`,
       fecha: c.fecha,
     })),
     ...atencion.slice(0, 3).map((a) => ({
       id: `A-${a.id}`,
       area: a.area,
       titulo: `${a.folio} · ${a.tramite}`,
-      subtitulo: `${a.cliente} · Prioridad ${a.prioridad} · ${a.estado}`,
+      subtitulo: `${a.cliente} · Prioridad ${a.prioridad} · ${a.estado} · Responsable: ${a.realizadoPor || "Sistema"} (${a.puestoActor || "Operativo"})`,
       fecha: a.fecha,
     })),
   ];
@@ -417,7 +417,8 @@ function OperacionesAdmin() {
                     <option value="Todos">Todos los estados</option>
                     <option value="Pendiente">Pendiente</option>
                     <option value="En revisión">En revisión</option>
-                    <option value="Autorizado">Autorizado</option>
+                    <option value="Aprobado - Pendiente de desembolso">Aprobado - Pendiente de desembolso</option>
+                    <option value="Desembolsado">Desembolsado</option>
                     <option value="Rechazado">Rechazado</option>
                   </select>
                 </div>
@@ -459,6 +460,9 @@ function OperacionesAdmin() {
                         <p style={{ margin: "3px 0 0", fontSize: "0.84rem", color: "#686057" }}>
                           {p.producto} · Monto: <strong>${Number(p.monto).toLocaleString("es-MX", { minimumFractionDigits: 2 })} MXN</strong> · Plazo: {p.plazo} · Tasa: {p.tasa} · Fecha: {p.fecha}
                         </p>
+                        <small style={{ color: "#686057" }}>
+                          Responsable: {p.realizadoPor || "Sistema"} ({p.puestoActor || "Operativo"})
+                        </small>
                       </div>
                       <span
                         style={{
@@ -466,8 +470,8 @@ function OperacionesAdmin() {
                           borderRadius: "999px",
                           fontSize: "0.78rem",
                           fontWeight: 600,
-                          backgroundColor: p.estado === "Autorizado" ? "#dcfce7" : p.estado === "Rechazado" ? "#fee2e2" : "#fef3c7",
-                          color: p.estado === "Autorizado" ? "#15803d" : p.estado === "Rechazado" ? "#b91c1c" : "#b45309",
+                          backgroundColor: p.estado === "Desembolsado" ? "#dcfce7" : p.estado === "Rechazado" ? "#fee2e2" : "#fef3c7",
+                          color: p.estado === "Desembolsado" ? "#15803d" : p.estado === "Rechazado" ? "#b91c1c" : "#b45309",
                         }}
                       >
                         {p.estado}
@@ -574,6 +578,9 @@ function OperacionesAdmin() {
                         <p style={{ margin: "3px 0 0", fontSize: "0.84rem", color: "#686057" }}>
                           Titular: {c.cliente} · Canal: {c.canal} · Fecha: {c.fecha}
                         </p>
+                        <small style={{ color: "#686057" }}>
+                          Realizado por: {c.realizadoPor || "Sistema"} ({c.puestoActor || "Operativo"})
+                        </small>
                       </div>
                       <strong
                         style={{
@@ -676,6 +683,9 @@ function OperacionesAdmin() {
                         <p style={{ margin: "3px 0 0", fontSize: "0.84rem", color: "#686057" }}>
                           {a.cliente} · Prioridad ponderada: {a.prioridad} · {a.fecha}
                         </p>
+                        <small style={{ color: "#686057" }}>
+                          Responsable: {a.realizadoPor || "Sistema"} ({a.puestoActor || "Operativo"})
+                        </small>
                       </div>
                       <span
                         style={{

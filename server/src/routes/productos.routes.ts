@@ -7,6 +7,11 @@ import {
   sanitizeErrorMessage,
   setMysqlSessionActor
 } from '../utils/systemState.js';
+import {
+  parseProductRequirements,
+  persistProductRequirements,
+  serializeProductRequirements
+} from '../utils/productRequirements.js';
 
 export const productosRouter = Router();
 
@@ -63,8 +68,7 @@ productosRouter.get('/', async (req: Request, res: Response) => {
       const plazoDias = p.maximum_term_days || p.minimum_term_days || 0;
 
       const requisitos =
-        p.product_requirements.map((r) => r.requirement_name).join(', ') ||
-        'Identificación oficial vigente y comprobante de domicilio.';
+        p.product_requirements.map((r) => r.requirement_name).join(', ');
 
       return {
         id: p.id.toString(),
@@ -80,6 +84,9 @@ productosRouter.get('/', async (req: Request, res: Response) => {
         plazoMeses: plazoDias > 0 ? Math.max(1, Math.round(plazoDias / 30)) : 0,
         comision: 0,
         requisitos,
+        product_requirements: serializeProductRequirements(
+          p.product_requirements
+        ),
         estado: p.is_active ? 'Activo' : 'Inactivo'
       };
     });
@@ -107,7 +114,9 @@ productosRouter.post('/', async (req: Request, res: Response) => {
       tasaInteres,
       montoMinimo,
       montoMaximo,
-      plazoMeses
+      plazoMeses,
+      requisitos,
+      product_requirements
     } = req.body;
 
     const nombreTrim = String(nombre || '').trim();
@@ -151,6 +160,17 @@ productosRouter.post('/', async (req: Request, res: Response) => {
 
     const codigoGenerado = `PRD-${Date.now()}-${Math.floor(Math.random() * 100)}`;
     const productType = mapUITypeToDb(tipo);
+    let requirementNames: string[];
+    try {
+      requirementNames = parseProductRequirements(
+        product_requirements ?? requisitos,
+        productType
+      );
+    } catch (error) {
+      return res.status(400).json({
+        error: error instanceof Error ? error.message : 'Los requisitos no son válidos.'
+      });
+    }
     const actorId = await resolveActorUserId(req, {
       fallbackRoleCodes: ['SUPERVISOR', 'ADMIN']
     });
@@ -160,7 +180,7 @@ productosRouter.post('/', async (req: Request, res: Response) => {
 
     const nuevo = await prisma.$transaction(async (tx) => {
       await setMysqlSessionActor(tx, actorId);
-      return tx.financial_products.create({
+      const created = await tx.financial_products.create({
         data: {
           code: codigoGenerado,
           name: nombreTrim,
@@ -173,6 +193,11 @@ productosRouter.post('/', async (req: Request, res: Response) => {
           default_annual_rate: Number((tasaNum / 100).toFixed(6)),
           is_active: true
         }
+      });
+      await persistProductRequirements(tx, created.id, requirementNames);
+      return tx.financial_products.findUniqueOrThrow({
+        where: { id: created.id },
+        include: { product_requirements: true }
       });
     });
 
@@ -189,7 +214,12 @@ productosRouter.post('/', async (req: Request, res: Response) => {
         montoMaximo: maxNum,
         plazoMeses: Math.round(termDays / 30),
         comision: 0,
-        requisitos: 'Identificación oficial vigente y comprobante de domicilio.',
+        requisitos: nuevo.product_requirements
+          .map((requirement) => requirement.requirement_name)
+          .join(', '),
+        product_requirements: serializeProductRequirements(
+          nuevo.product_requirements
+        ),
         estado: nuevo.is_active ? 'Activo' : 'Inactivo'
       })
     );
@@ -267,12 +297,21 @@ productosRouter.patch('/:id', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Producto no encontrado.' });
     }
 
-    const { nombre, tipo, descripcion, tasaInteres, montoMinimo, plazoMeses } =
-      req.body;
-    const nombreTrim = String(nombre || '').trim();
-    if (nombreTrim.length < 3) {
+    const {
+      nombre,
+      tipo,
+      descripcion,
+      tasaInteres,
+      montoMinimo,
+      montoMaximo,
+      plazoMeses,
+      requisitos,
+      product_requirements
+    } = req.body;
+    const nombreTrim = nombre === undefined ? existente.name : String(nombre).trim();
+    if (nombreTrim.length < 3 || nombreTrim.length > 160) {
       return res.status(400).json({
-        error: 'El nombre del producto es obligatorio (mínimo 3 caracteres).'
+        error: 'El nombre del producto debe tener entre 3 y 160 caracteres.'
       });
     }
 
@@ -282,34 +321,87 @@ productosRouter.patch('/:id', async (req: Request, res: Response) => {
       existente._count.product_applications > 0;
 
     const nuevoTipo = tipo ? mapUITypeToDb(tipo) : existente.product_type;
+    const montoMinimoNum = montoMinimo === undefined
+      ? undefined
+      : Number(montoMinimo);
+    const montoMaximoNum = montoMaximo === undefined
+      ? undefined
+      : Number(montoMaximo);
+    const tasaNum = tasaInteres === undefined
+      ? undefined
+      : Number(tasaInteres);
+
+    if (
+      (montoMinimoNum !== undefined &&
+        (!Number.isFinite(montoMinimoNum) || montoMinimoNum < 0)) ||
+      (montoMaximoNum !== undefined &&
+        (!Number.isFinite(montoMaximoNum) || montoMaximoNum < 0)) ||
+      (montoMinimoNum !== undefined &&
+        montoMaximoNum !== undefined &&
+        montoMinimoNum > montoMaximoNum) ||
+      (tasaNum !== undefined &&
+        (!Number.isFinite(tasaNum) || tasaNum < 0 || tasaNum > 100)) ||
+      (plazoMeses !== undefined &&
+        (!Number.isFinite(Number(plazoMeses)) || Number(plazoMeses) < 0))
+    ) {
+      return res.status(400).json({
+        error: 'Verifica el rango de importes, tasa anual y plazo del producto.'
+      });
+    }
+
+    let requirementNames: string[] | undefined;
+    if (product_requirements !== undefined || requisitos !== undefined) {
+      try {
+        requirementNames = parseProductRequirements(
+          product_requirements ?? requisitos,
+          nuevoTipo
+        );
+      } catch (error) {
+        return res.status(400).json({
+          error: error instanceof Error ? error.message : 'Los requisitos no son válidos.'
+        });
+      }
+    }
     const actorId = await resolveActorUserId(req, {
       fallbackRoleCodes: ['SUPERVISOR', 'ADMIN']
     });
 
     const actualizado = await prisma.$transaction(async (tx) => {
       await setMysqlSessionActor(tx, actorId);
-      return tx.financial_products.update({
+      await tx.financial_products.update({
         where: { id },
         data: {
           name: nombreTrim,
           product_type: yaUtilizado ? existente.product_type : nuevoTipo,
           description:
             descripcion !== undefined ? String(descripcion).trim() : undefined,
-          minimum_amount:
-            montoMinimo === undefined ? undefined : Number(montoMinimo),
+          minimum_amount: montoMinimoNum,
+          maximum_amount: montoMaximoNum,
           maximum_term_days:
             plazoMeses !== undefined && Number(plazoMeses) > 0
               ? Math.round(Number(plazoMeses) * 30)
               : undefined,
           default_annual_rate:
-            tasaInteres === undefined
+            tasaNum === undefined
               ? undefined
-              : Number((Number(tasaInteres) / 100).toFixed(6))
+              : Number((tasaNum / 100).toFixed(6))
         }
+      });
+      if (requirementNames) {
+        await persistProductRequirements(tx, id, requirementNames);
+      }
+      return tx.financial_products.findUniqueOrThrow({
+        where: { id },
+        include: { product_requirements: true }
       });
     });
 
-    res.json(serializeData(actualizado));
+    res.json(serializeData({
+      ...actualizado,
+      product_requirements: serializeProductRequirements(
+        actualizado.product_requirements
+      )
+    }));
   } catch (error: any) {
     const clean = sanitizeErrorMessage(
       error,

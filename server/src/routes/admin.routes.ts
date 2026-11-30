@@ -15,6 +15,11 @@ import {
   setMysqlSessionActor,
   writeAuditLog
 } from '../utils/systemState.js';
+import {
+  parseProductRequirements,
+  persistProductRequirements,
+  serializeProductRequirements
+} from '../utils/productRequirements.js';
 
 export const adminRouter = Router();
 
@@ -309,21 +314,14 @@ function nombreCompleto(
 
 function estadoClienteUI(
   status: string,
-  tieneCuenta: boolean,
+  _tieneCuenta: boolean,
   todasCuentasBloqueadas = false
 ) {
   if (status === 'REJECTED') return 'Rechazado';
-  if (status === 'BLOCKED' || (tieneCuenta && todasCuentasBloqueadas)) {
-    return 'Suspendido';
-  }
-  if (status === 'PENDING' || status === 'INACTIVE') {
-    return 'Pendiente';
-  }
-
-  if (status === 'ACTIVE' && !tieneCuenta) {
-    return 'Pendiente';
-  }
-
+  if (status === 'BLOCKED') return 'Suspendido';
+  if (status === 'INACTIVE') return 'Inactivo';
+  if (status === 'PENDING') return 'Pendiente';
+  if (_tieneCuenta && todasCuentasBloqueadas) return 'Suspendido';
   return 'Activo';
 }
 
@@ -474,15 +472,7 @@ adminRouter.get('/resumen', async (_req: Request, res: Response) => {
       }),
 
       prisma.customers.count({
-        where: {
-          OR: [
-            { status: { in: ['PENDING', 'INACTIVE'] } },
-            {
-              status: 'ACTIVE',
-              accounts: { none: {} }
-            }
-          ]
-        }
+        where: { status: 'PENDING' }
       })
     ]);
 
@@ -670,10 +660,10 @@ adminRouter.get('/clientes', async (_req: Request, res: Response) => {
           total: mapeados.length,
           activos: mapeados.filter((c) => c.estado === 'Activo').length,
           pendientes: mapeados.filter(
-            (c) => c.estado === 'Pendiente'
+            (c) => c.statusRaw === 'PENDING'
           ).length,
           revisadas: mapeados.filter(
-            (c) => c.estado !== 'Pendiente'
+            (c) => c.statusRaw !== 'PENDING'
           ).length
         },
         clientes: mapeados
@@ -1451,15 +1441,27 @@ adminRouter.get(
     try {
       const [
         solicitudesPrestamo,
+        solicitudesProducto,
         movimientosCaja,
-        turnosAtencion
+        turnosAtencion,
+        usuariosSistema
       ] = await Promise.all([
         prisma.loan_applications.findMany({
           include: {
             customers: true,
-            financial_products: true
+            financial_products: true,
+            loan_approvals: true
           },
           orderBy: { created_at: 'desc' },
+          take: 40
+        }),
+
+        prisma.product_applications.findMany({
+          include: {
+            customers: true,
+            financial_products: true
+          },
+          orderBy: { submitted_at: 'desc' },
           take: 40
         }),
 
@@ -1476,8 +1478,47 @@ adminRouter.get(
           },
           orderBy: { created_at: 'desc' },
           take: 40
+        }),
+
+        prisma.app_users.findMany({
+          include: {
+            employees: true,
+            app_user_roles_app_user_roles_user_idToapp_users: {
+              include: { roles: true }
+            }
+          }
         })
       ]);
+
+      const actores = new Map(
+        usuariosSistema.map((usuario) => {
+          const roleCode =
+            usuario.app_user_roles_app_user_roles_user_idToapp_users?.[0]
+              ?.roles?.code || null;
+          const info = usuario.employees
+            ? {
+                nombre: nombreCompleto(
+                  usuario.employees.first_name,
+                  usuario.employees.paternal_surname,
+                  usuario.employees.maternal_surname
+                ),
+                puesto: normalizeWorkerRoleMeta(
+                  roleCode,
+                  usuario.employees.job_title
+                ).puestoLabel
+              }
+            : { nombre: usuario.username, puesto: roleCode || 'Operativo' };
+          return [usuario.id.toString(), info] as const;
+        })
+      );
+      const responsable = (userId?: bigint | null, fallback = 'Sistema') => {
+        const info = userId ? actores.get(userId.toString()) : undefined;
+        return {
+          realizadoPor: info?.nombre || fallback,
+          puestoActor: info?.puesto || 'Sistema',
+          actorUserId: userId?.toString() || null
+        };
+      };
 
       const prestamos = solicitudesPrestamo.map((s) => {
         const clienteNombre = s.customers
@@ -1490,9 +1531,13 @@ adminRouter.get(
         const estados: Record<string, string> = {
           SUBMITTED: 'Pendiente',
           UNDER_REVIEW: 'En revisión',
-          APPROVED: 'Autorizado',
+          APPROVED: 'Aprobado - Pendiente de desembolso',
+          DISBURSED: 'Desembolsado',
           REJECTED: 'Rechazado'
         };
+        const actorId =
+          s.loan_approvals?.supervisor_user_id ||
+          s.assigned_executive_user_id;
 
         return {
           id: s.id.toString(),
@@ -1505,7 +1550,36 @@ adminRouter.get(
             Number(s.proposed_annual_rate) * 100
           ).toFixed(1)}%`,
           estado: estados[s.status] || s.status,
-          fecha: s.created_at.toISOString().split('T')[0]
+          fecha: s.created_at.toISOString().split('T')[0],
+          ...responsable(actorId, 'Solicitud de socio')
+        };
+      });
+
+      const productosSolicitados = solicitudesProducto.map((application) => {
+        const estados: Record<string, string> = {
+          SUBMITTED: 'Pendiente',
+          IN_REVIEW: 'En revisión',
+          APPROVED: 'Aprobado - Pendiente de desembolso',
+          DISBURSED: 'Desembolsado',
+          REJECTED: 'Rechazado',
+          CANCELLED: 'Cancelado'
+        };
+        return {
+          id: application.id.toString(),
+          folio: `PRO-${String(application.id).padStart(4, '0')}`,
+          cliente: application.customers
+            ? nombreCompleto(
+                application.customers.first_name,
+                application.customers.paternal_surname
+              )
+            : 'Socio BANUAT',
+          producto: application.financial_products.name,
+          monto: application.requested_amount
+            ? Number(application.requested_amount)
+            : null,
+          estado: estados[application.status] || application.status,
+          fecha: application.submitted_at.toISOString().split('T')[0],
+          ...responsable(application.handled_by_user_id, 'Solicitud de socio')
         };
       });
 
@@ -1536,7 +1610,8 @@ adminRouter.get(
           monto: Number(m.amount),
           canal: m.channel,
           estado: m.status === 'POSTED' ? 'Aplicado' : m.status,
-          fecha: m.created_at.toLocaleString('es-MX')
+          fecha: m.created_at.toLocaleString('es-MX'),
+          ...responsable(m.processed_by_user_id, 'Operación de caja')
         };
       });
 
@@ -1564,7 +1639,8 @@ adminRouter.get(
               : t.status === 'WAITING'
               ? 'En espera'
               : 'En atención',
-          fecha: t.created_at.toLocaleString('es-MX')
+          fecha: t.created_at.toLocaleString('es-MX'),
+          ...responsable(t.assigned_to_user_id, 'Atención en sucursal')
         };
       });
 
@@ -1572,12 +1648,14 @@ adminRouter.get(
         serializeData({
           resumen: {
             totalOperaciones:
-              prestamos.length + caja.length + atencion.length,
+              prestamos.length + productosSolicitados.length + caja.length + atencion.length,
             solicitudesPrestamo: prestamos.length,
+            solicitudesProducto: productosSolicitados.length,
             movimientosCaja: caja.length,
             registrosAtencion: atencion.length
           },
           prestamos,
+          solicitudesProducto: productosSolicitados,
           caja,
           atencion
         })
@@ -1597,6 +1675,7 @@ adminRouter.get(
 adminRouter.get('/productos', async (_req: Request, res: Response) => {
   try {
     const productos = await prisma.financial_products.findMany({
+      include: { product_requirements: true },
       orderBy: { id: 'desc' }
     });
 
@@ -1636,6 +1715,12 @@ adminRouter.get('/productos', async (_req: Request, res: Response) => {
         montoMaximo: Number(p.maximum_amount || 150000),
         tasaInteres: Number(p.default_annual_rate || 0) * 100,
         plazo: plazoLabel,
+        requisitos: p.product_requirements
+          .map((requirement) => requirement.requirement_name)
+          .join(', '),
+        product_requirements: serializeProductRequirements(
+          p.product_requirements
+        ),
         estado: p.is_active ? 'Activo' : 'Inactivo'
       };
     });
@@ -1678,7 +1763,9 @@ adminRouter.post('/productos', async (req: Request, res: Response) => {
       montoMaximo,
       tasaInteres,
       plazo,
-      estado
+      estado,
+      requisitos,
+      product_requirements
     } = req.body;
 
     if (!nombre || !tipo) {
@@ -1780,13 +1867,24 @@ adminRouter.post('/productos', async (req: Request, res: Response) => {
     else termDays = 720;
 
     const code = await generarCodigoUnico('PRD', 'producto');
+    let requirementNames: string[];
+    try {
+      requirementNames = parseProductRequirements(
+        product_requirements ?? requisitos,
+        productType
+      );
+    } catch (error) {
+      return res.status(400).json({
+        error: error instanceof Error ? error.message : 'Los requisitos no son válidos.'
+      });
+    }
     const actorId = await resolveActorUserId(req, {
       fallbackRoleCodes: ['ADMIN']
     });
 
     const creado = await prisma.$transaction(async (tx) => {
       await setMysqlSessionActor(tx, actorId);
-      return tx.financial_products.create({
+      const created = await tx.financial_products.create({
         data: {
           code,
           name: nombreTrim,
@@ -1800,6 +1898,11 @@ adminRouter.post('/productos', async (req: Request, res: Response) => {
           is_active: estado !== 'Inactivo'
         }
       });
+      await persistProductRequirements(tx, created.id, requirementNames);
+      return tx.financial_products.findUniqueOrThrow({
+        where: { id: created.id },
+        include: { product_requirements: true }
+      });
     });
 
     await registrarAuditoriaAdmin(
@@ -1812,7 +1915,10 @@ adminRouter.post('/productos', async (req: Request, res: Response) => {
         product_type: creado.product_type,
         minimum_amount: minimo,
         maximum_amount: maximo,
-        default_annual_rate: Number((tasa / 100).toFixed(6))
+        default_annual_rate: Number((tasa / 100).toFixed(6)),
+        requisitos: creado.product_requirements.map(
+          (requirement) => requirement.requirement_name
+        )
       },
       null,
       req,
@@ -1822,7 +1928,12 @@ adminRouter.post('/productos', async (req: Request, res: Response) => {
     res.status(201).json(
       serializeData({
         ok: true,
-        producto: creado
+        producto: {
+          ...creado,
+          product_requirements: serializeProductRequirements(
+            creado.product_requirements
+          )
+        }
       })
     );
   } catch (error: any) {
@@ -1830,6 +1941,199 @@ adminRouter.post('/productos', async (req: Request, res: Response) => {
     const clean = sanitizeErrorMessage(
       error,
       'No se pudo registrar el producto financiero.'
+    );
+    res.status(clean.status).json({ error: clean.message });
+  }
+});
+
+/* =========================================================
+   ACTUALIZAR PRODUCTO
+   PATCH /api/admin/productos/:id
+========================================================= */
+
+adminRouter.patch('/productos/:id', async (req: Request, res: Response) => {
+  try {
+    if (!esIdValido(req.params.id)) {
+      return res.status(400).json({ error: 'Identificador de producto no válido.' });
+    }
+
+    const id = BigInt(req.params.id);
+    const existente = await prisma.financial_products.findUnique({
+      where: { id },
+      include: {
+        _count: {
+          select: {
+            accounts: true,
+            loan_applications: true,
+            product_applications: true
+          }
+        }
+      }
+    });
+    if (!existente) {
+      return res.status(404).json({ error: 'Producto no encontrado.' });
+    }
+
+    const {
+      nombre,
+      tipo,
+      descripcion,
+      montoMinimo,
+      montoMaximo,
+      tasaInteres,
+      plazo,
+      requisitos,
+      product_requirements
+    } = req.body;
+
+    const nombreNuevo = nombre === undefined ? existente.name : String(nombre).trim();
+    const descripcionNueva = descripcion === undefined
+      ? existente.description
+      : String(descripcion).trim();
+    if (nombreNuevo.length < 3 || nombreNuevo.length > 160) {
+      return res.status(400).json({
+        error: 'El nombre del producto debe tener entre 3 y 160 caracteres.'
+      });
+    }
+    if (
+      descripcionNueva !== null &&
+      descripcionNueva !== undefined &&
+      (descripcionNueva.length < 10 || descripcionNueva.length > 1500)
+    ) {
+      return res.status(400).json({
+        error: 'La descripción debe tener entre 10 y 1500 caracteres.'
+      });
+    }
+
+    const tiposPermitidos: Record<
+      string,
+      'DEPOSIT_ACCOUNT' | 'LOAN' | 'INVESTMENT' | 'INSURANCE'
+    > = {
+      Ahorro: 'DEPOSIT_ACCOUNT',
+      Crédito: 'LOAN',
+      Credito: 'LOAN',
+      Servicios: 'INSURANCE',
+      Inversión: 'INVESTMENT',
+      Inversion: 'INVESTMENT'
+    };
+    const tipoSolicitado = tipo === undefined
+      ? existente.product_type
+      : tiposPermitidos[String(tipo).trim()];
+    if (!tipoSolicitado) {
+      return res.status(400).json({ error: 'Tipo de producto no válido.' });
+    }
+
+    const minimo = montoMinimo === undefined
+      ? Number(existente.minimum_amount || 0)
+      : numeroValido(montoMinimo);
+    const maximo = montoMaximo === undefined
+      ? Number(existente.maximum_amount || 0)
+      : numeroValido(montoMaximo);
+    const tasa = tasaInteres === undefined
+      ? Number(existente.default_annual_rate || 0) * 100
+      : numeroValido(tasaInteres);
+    if (
+      minimo === null || maximo === null || tasa === null ||
+      minimo < 0 || minimo > maximo || maximo < 0 ||
+      tasa < 0 || tasa > 100
+    ) {
+      return res.status(400).json({
+        error: 'Verifica los montos mínimo/máximo y la tasa anual del producto.'
+      });
+    }
+
+    const plazoMap: Record<string, number> = {
+      Mensual: 30,
+      Semestral: 180,
+      Anual: 365,
+      Variable: 720
+    };
+    const termDays = plazo === undefined
+      ? existente.maximum_term_days
+      : plazoMap[String(plazo).trim()];
+    if (termDays === undefined || termDays === null) {
+      return res.status(400).json({ error: 'Plazo de producto no válido.' });
+    }
+
+    const productUsed =
+      existente._count.accounts > 0 ||
+      existente._count.loan_applications > 0 ||
+      existente._count.product_applications > 0;
+    if (productUsed && tipoSolicitado !== existente.product_type) {
+      return res.status(409).json({
+        error: 'No se puede cambiar el tipo de un producto que ya tiene operaciones asociadas.'
+      });
+    }
+
+    let requirementNames: string[] | undefined;
+    if (product_requirements !== undefined || requisitos !== undefined) {
+      try {
+        requirementNames = parseProductRequirements(
+          product_requirements ?? requisitos,
+          tipoSolicitado
+        );
+      } catch (error) {
+        return res.status(400).json({
+          error: error instanceof Error ? error.message : 'Los requisitos no son válidos.'
+        });
+      }
+    }
+
+    const actorId = await resolveActorUserId(req, {
+      fallbackRoleCodes: ['ADMIN']
+    });
+    const actualizado = await prisma.$transaction(async (tx) => {
+      await setMysqlSessionActor(tx, actorId);
+      await tx.financial_products.update({
+        where: { id },
+        data: {
+          name: nombreNuevo,
+          product_type: tipoSolicitado,
+          description: descripcionNueva,
+          minimum_amount: minimo,
+          maximum_amount: maximo,
+          default_annual_rate: Number((tasa / 100).toFixed(6)),
+          maximum_term_days: termDays
+        }
+      });
+      if (requirementNames) {
+        await persistProductRequirements(tx, id, requirementNames);
+      }
+      return tx.financial_products.findUniqueOrThrow({
+        where: { id },
+        include: { product_requirements: true }
+      });
+    });
+
+    await registrarAuditoriaAdmin(
+      'financial_products',
+      id.toString(),
+      'UPDATE',
+      {
+        name: actualizado.name,
+        product_type: actualizado.product_type,
+        product_requirements: actualizado.product_requirements.map(
+          (requirement) => requirement.requirement_name
+        )
+      },
+      { name: existente.name, product_type: existente.product_type },
+      req,
+      true
+    );
+
+    res.json(serializeData({
+      ok: true,
+      producto: {
+        ...actualizado,
+        product_requirements: serializeProductRequirements(
+          actualizado.product_requirements
+        )
+      }
+    }));
+  } catch (error: any) {
+    const clean = sanitizeErrorMessage(
+      error,
+      'No se pudo actualizar el producto financiero.'
     );
     res.status(clean.status).json({ error: clean.message });
   }
@@ -2650,6 +2954,7 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
     const [
       clientes,
       prestamos,
+      solicitudesProducto,
       transacciones,
       empleados,
       usuariosSistema,
@@ -2679,6 +2984,17 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
           loan_approvals: true
         },
         orderBy: { created_at: 'desc' }
+      }),
+
+      prisma.product_applications.findMany({
+        where: hasDate
+          ? { submitted_at: dateFilter }
+          : undefined,
+        include: {
+          customers: true,
+          financial_products: true
+        },
+        orderBy: { submitted_at: 'desc' }
       }),
 
       prisma.financial_transactions.findMany({
@@ -2858,6 +3174,20 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
       return {
         id: l.id.toString(),
         entidad: nombresEntidades[l.entity_name] || l.entity_name,
+        area: ({
+          customers: 'Clientes',
+          accounts: 'Cuentas',
+          loan_applications: 'Préstamos',
+          loans: 'Préstamos',
+          product_applications: 'Productos',
+          financial_products: 'Productos',
+          financial_transactions: 'Caja',
+          collection_cases: 'Cobranza',
+          loyalty_catalog_items: 'Lealtad',
+          catalog_seasons: 'Catálogos',
+          employees: 'Personal',
+          customer_notifications: 'Dudas'
+        } as Record<string, string>)[l.entity_name] || 'Administración',
         entityNameRaw: l.entity_name,
         registroId: l.entity_pk,
         accion: l.action,
@@ -2890,10 +3220,7 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
           ).length,
 
           pendientes: clientes.filter(
-            (c) =>
-              c.status === 'PENDING' ||
-              c.status === 'INACTIVE' ||
-              (c.status === 'ACTIVE' && c.accounts.length === 0)
+            (c) => c.status === 'PENDING'
           ).length,
 
           registros: clientes.slice(0, 20).map((c) => {
@@ -2948,6 +3275,10 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
             (p) => p.status === 'APPROVED'
           ).length,
 
+          desembolsados: prestamos.filter(
+            (p) => p.status === 'DISBURSED'
+          ).length,
+
           rechazados: prestamos.filter(
             (p) => p.status === 'REJECTED'
           ).length,
@@ -2974,6 +3305,13 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
               : null;
 
             const actorPrincipal = supervisorInfo || ejecutivoInfo;
+            const estadoLabel: Record<string, string> = {
+              SUBMITTED: 'Pendiente',
+              UNDER_REVIEW: 'En revisión',
+              APPROVED: 'Aprobado - Pendiente de desembolso',
+              DISBURSED: 'Desembolsado',
+              REJECTED: 'Rechazado'
+            };
 
             return {
               id: p.id.toString(),
@@ -2987,13 +3325,54 @@ adminRouter.get('/reportes', async (req: Request, res: Response) => {
               producto:
                 p.financial_products?.name || 'Préstamo Personal',
               monto: Number(p.requested_amount),
-              estado: p.status,
+              estado: estadoLabel[p.status] || p.status,
+              estadoRaw: p.status,
               ejecutivo: ejecutivoInfo.nombre,
               autorizadoPor: supervisorInfo ? supervisorInfo.nombre : null,
               realizadoPor: actorPrincipal.nombre,
               puestoActor: actorPrincipal.puesto,
               actorUserId: actorPrincipal.actorId,
               fecha: p.created_at.toISOString().split('T')[0]
+            };
+          })
+        },
+
+        solicitudesProducto: {
+          total: solicitudesProducto.length,
+          pendientes: solicitudesProducto.filter(
+            (application) =>
+              application.status === 'SUBMITTED' ||
+              application.status === 'IN_REVIEW'
+          ).length,
+          registros: solicitudesProducto.slice(0, 20).map((application) => {
+            const actorInfo = obtenerInfoActor(
+              application.handled_by_user_id,
+              'Solicitud de socio'
+            );
+            const estadoLabel: Record<string, string> = {
+              SUBMITTED: 'Pendiente',
+              IN_REVIEW: 'En revisión',
+              APPROVED: 'Aprobado - Pendiente de desembolso',
+              DISBURSED: 'Desembolsado',
+              REJECTED: 'Rechazado',
+              CANCELLED: 'Cancelado'
+            };
+            return {
+              id: application.id.toString(),
+              folio: `PRO-${String(application.id).padStart(4, '0')}`,
+              cliente: nombreCompleto(
+                application.customers.first_name,
+                application.customers.paternal_surname
+              ),
+              producto: application.financial_products.name,
+              monto: application.requested_amount
+                ? Number(application.requested_amount)
+                : null,
+              estado: estadoLabel[application.status] || application.status,
+              estadoRaw: application.status,
+              realizadoPor: actorInfo.nombre,
+              puestoActor: actorInfo.puesto,
+              fecha: application.submitted_at.toISOString().split('T')[0]
             };
           })
         },
@@ -3396,12 +3775,20 @@ adminRouter.put(
    GET /api/admin/dudas
 ========================================================= */
 
-adminRouter.get('/dudas', async (_req: Request, res: Response) => {
+adminRouter.get('/dudas', async (req: Request, res: Response) => {
   try {
+    const customerIdValue = String(
+      req.query.customerId ?? req.headers['x-customer-id'] ?? ''
+    ).trim();
+    if (customerIdValue && !/^\d+$/.test(customerIdValue)) {
+      return res.status(400).json({ error: 'El identificador del cliente no es válido.' });
+    }
+
     const registros = await prisma.customer_notifications.findMany({
       where: {
         notification_type: 'GENERAL',
-        title: { startsWith: '[DUDA]' }
+        title: { startsWith: '[DUDA]' },
+        ...(customerIdValue ? { customer_id: BigInt(customerIdValue) } : {})
       },
       include: {
         customers: true
@@ -3450,8 +3837,8 @@ adminRouter.get('/dudas', async (_req: Request, res: Response) => {
 
     res.json(serializeData(consultas));
   } catch (error: any) {
-    console.error('Error al consultar dudas:', error);
-    res.status(500).json({ error: error.message });
+    const clean = sanitizeErrorMessage(error, 'No se pudieron consultar las dudas.');
+    res.status(clean.status).json({ error: clean.message });
   }
 });
 
@@ -3464,6 +3851,8 @@ adminRouter.post('/dudas', async (req: Request, res: Response) => {
   try {
     const {
       cliente,
+      clienteId,
+      customerId,
       categoria,
       asunto,
       descripcion
@@ -3475,22 +3864,41 @@ adminRouter.post('/dudas', async (req: Request, res: Response) => {
       });
     }
 
-    if (!cliente || !String(cliente).trim()) {
+    const identificadorCliente = clienteId ?? customerId ?? cliente;
+    if (
+      identificadorCliente === undefined ||
+      identificadorCliente === null ||
+      !String(identificadorCliente).trim()
+    ) {
       return res.status(400).json({
         error:
           'Debes indicar el cliente o su número de cliente para registrar la consulta.'
       });
     }
 
-    const nombreCli = String(cliente).trim();
+    const nombreCli = String(identificadorCliente).trim();
     const catClean = String(categoria || 'Préstamos').trim();
 
-    // Primero se busca por número exacto de cliente.
-    let socio = await prisma.customers.findFirst({
-      where: {
-        customer_number: nombreCli
+    let socio = null;
+    if (clienteId !== undefined || customerId !== undefined) {
+      if (!/^\d+$/.test(nombreCli)) {
+        return res.status(400).json({
+          error: 'clienteId debe ser un identificador numérico.'
+        });
       }
-    });
+      socio = await prisma.customers.findUnique({
+        where: { id: BigInt(nombreCli) }
+      });
+    }
+
+    // Primero se busca por número exacto de cliente.
+    if (!socio) {
+      socio = await prisma.customers.findFirst({
+        where: {
+          customer_number: nombreCli
+        }
+      });
+    }
 
     // Si no coincide el número, se busca por correo exacto.
     if (!socio && nombreCli.includes('@')) {
@@ -3516,15 +3924,33 @@ adminRouter.post('/dudas', async (req: Request, res: Response) => {
       socio.maternal_surname
     );
 
-    const creado = await prisma.customer_notifications.create({
-      data: {
-        customer_id: socio.id,
-        title:
-          `[DUDA][${catClean}][${nombreReal}] ${String(asunto).trim()}`,
-        message: String(descripcion).trim(),
-        notification_type: 'GENERAL',
-        status: 'QUEUED'
-      }
+    const actorId = await resolveActorUserId(req, {
+      fallbackRoleCodes: ['ADMIN', 'SUPERVISOR']
+    });
+    const creado = await prisma.$transaction(async (tx) => {
+      await setMysqlSessionActor(tx, actorId);
+      const notification = await tx.customer_notifications.create({
+        data: {
+          customer_id: socio.id,
+          title: `[DUDA][${catClean}][${nombreReal}] ${String(asunto).trim()}`,
+          message: String(descripcion).trim(),
+          notification_type: 'GENERAL',
+          status: 'QUEUED'
+        }
+      });
+      await writeAuditLog({
+        db: tx,
+        actorUserId: actorId,
+        entityName: 'customer_notifications',
+        entityPk: notification.id,
+        action: 'INSERT',
+        newData: {
+          customer_id: socio.id.toString(),
+          title: notification.title,
+          status: notification.status
+        }
+      });
+      return notification;
     });
 
     res.status(201).json(
@@ -3540,8 +3966,8 @@ adminRouter.post('/dudas', async (req: Request, res: Response) => {
       })
     );
   } catch (error: any) {
-    console.error('Error al crear duda:', error);
-    res.status(500).json({ error: error.message });
+    const clean = sanitizeErrorMessage(error, 'No se pudo registrar la duda.');
+    res.status(clean.status).json({ error: clean.message });
   }
 });
 
@@ -3594,27 +4020,32 @@ adminRouter.patch(
       const nuevoMensaje =
         `${descripcionOriginal}\n---RESPUESTA---\n${respuestaLimpia}`;
 
-      await prisma.customer_notifications.update({
-        where: { id },
-        data: {
-          message: nuevoMensaje,
-          status: 'SENT',
-          sent_at: new Date()
-        }
+      const actorId = await resolveActorUserId(req, {
+        fallbackRoleCodes: ['ADMIN', 'SUPERVISOR']
       });
-
-      await registrarAuditoriaAdmin(
-        'customer_notifications',
-        id.toString(),
-        'UPDATE',
-        {
-          estado: 'Atendida',
-          respuesta: respuestaLimpia
-        },
-        {
-          estado: 'Pendiente'
-        }
-      );
+      await prisma.$transaction(async (tx) => {
+        await setMysqlSessionActor(tx, actorId);
+        await tx.customer_notifications.update({
+          where: { id },
+          data: {
+            message: nuevoMensaje,
+            status: 'SENT',
+            sent_at: new Date()
+          }
+        });
+        await writeAuditLog({
+          db: tx,
+          actorUserId: actorId,
+          entityName: 'customer_notifications',
+          entityPk: id,
+          action: 'UPDATE',
+          newData: {
+            estado: 'Atendida',
+            respuesta: respuestaLimpia
+          },
+          oldData: { estado: 'Pendiente' }
+        });
+      });
 
       res.json({
         ok: true,
@@ -3623,8 +4054,8 @@ adminRouter.patch(
         estado: 'Atendida'
       });
     } catch (error: any) {
-      console.error('Error al responder consulta:', error);
-      res.status(500).json({ error: error.message });
+      const clean = sanitizeErrorMessage(error, 'No se pudo responder la duda.');
+      res.status(clean.status).json({ error: clean.message });
     }
   }
 );

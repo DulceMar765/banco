@@ -1,4 +1,8 @@
 import { prisma } from '../src/lib/prisma.js';
+import {
+  ensureActiveProductRequirements,
+  ensureSupervisorSeedCustomers
+} from './seed-support.js';
 
 async function seed() {
   console.log('🌱 Iniciando carga de datos de prueba en cooperativa_financiera...');
@@ -1028,6 +1032,9 @@ async function seed() {
       console.log('✓ Consultas iniciales de Mensajes de Duda sembradas.');
     }
   }
+
+  await ensureSupervisorSeedCustomers();
+  await ensureActiveProductRequirements();
 
   console.log('🎉 Carga de datos de prueba finalizada exitosamente.');
 }
