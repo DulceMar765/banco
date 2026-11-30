@@ -14,7 +14,6 @@ import {
   Info,
   CheckCircle2,
   Circle,
-  Trash2,
   CircleHelp,
 } from "lucide-react";
 
@@ -23,9 +22,10 @@ import "./NotificacionesCliente.css";
 type EstadoFiltro = "Todas" | "No leídas" | "Leídas";
 
 type Notificacion = {
-  id: number;
+  id: string;
   titulo: string;
   descripcion: string;
+  respuesta: string;
   fecha: string;
   categoria: string;
   leida: boolean;
@@ -33,7 +33,13 @@ type Notificacion = {
   clase: string;
 };
 
-export default function NotificacionesCliente() {
+type NotificacionesClienteProps = {
+  onNoLeidasChange?: (count: number) => void;
+};
+
+export default function NotificacionesCliente({
+  onNoLeidasChange,
+}: NotificacionesClienteProps) {
   const [filtroActivo, setFiltroActivo] =
     useState<EstadoFiltro>("Todas");
 
@@ -41,32 +47,42 @@ export default function NotificacionesCliente() {
 
   const [notificaciones, setNotificaciones] =
     useState<Notificacion[]>([]);
+  const [error, setError] = useState("");
+  const [guardando, setGuardando] = useState(false);
 
   useEffect(() => {
     const cargarNotificaciones = async () => {
       try {
         const res = await fetchSocio("/api/socio/notificaciones");
         const data = await res.json();
-        if (Array.isArray(data)) {
-          const mapped = data.map((n: any, idx: number) => ({
-            id: Number(n.id) || idx + 1,
-            titulo: n.titulo,
-            descripcion: n.mensaje,
-            fecha: `${n.fecha} ${n.hora}`,
-            categoria: n.tipo === "PAYMENT_REMINDER" ? "Pagos" : n.tipo === "PROMOTION" ? "Promociones" : "General",
-            leida: Boolean(n.leida),
-            icono: Bell,
-            clase: n.leida ? "verde" : "naranja",
-          }));
-          setNotificaciones(mapped);
+        if (!res.ok || !Array.isArray(data)) {
+          throw new Error(data?.error || "No se pudieron cargar tus notificaciones.");
         }
+        const mapped = data.map((n: any) => ({
+          id: String(n.id),
+          titulo: n.titulo,
+          descripcion: n.mensaje,
+          respuesta: String(n.respuesta || ""),
+          fecha: `${n.fecha} ${n.hora}`,
+          categoria: n.categoria || (n.tipo === "PAYMENT_REMINDER" ? "Pagos" : n.tipo === "PROMOTION" ? "Promociones" : "General"),
+          leida: Boolean(n.leida),
+          icono: Bell,
+          clase: n.leida ? "verde" : "naranja",
+        }));
+        setNotificaciones(mapped);
+        onNoLeidasChange?.(mapped.filter((item: Notificacion) => !item.leida).length);
       } catch (err) {
         console.error("Error al cargar notificaciones:", err);
+        setError(
+          err instanceof Error
+            ? err.message
+            : "No se pudieron cargar tus notificaciones."
+        );
       }
     };
 
-    cargarNotificaciones();
-  }, []);
+    void cargarNotificaciones();
+  }, [onNoLeidasChange]);
 
   const filtros: EstadoFiltro[] = [
     "Todas",
@@ -97,29 +113,63 @@ export default function NotificacionesCliente() {
     (notificacion) => !notificacion.leida
   ).length;
 
-  const marcarComoLeida = (id: number) => {
-    setNotificaciones((actuales) =>
-      actuales.map((notificacion) =>
+  const marcarComoLeida = async (id: string) => {
+    setGuardando(true);
+    setError("");
+    try {
+      const res = await fetchSocio(`/api/socio/notificaciones/${encodeURIComponent(id)}/leer`, {
+        method: "PATCH",
+      });
+      const data = await res.json();
+      if (!res.ok || data?.error) {
+        throw new Error(data?.error || "No se pudo marcar la notificación como leída.");
+      }
+      const siguientes = notificaciones.map((notificacion) =>
         notificacion.id === id
-          ? { ...notificacion, leida: true }
+          ? { ...notificacion, leida: true, clase: "verde" }
           : notificacion
-      )
-    );
+      );
+      setNotificaciones(siguientes);
+      onNoLeidasChange?.(siguientes.filter((item) => !item.leida).length);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo marcar la notificación como leída."
+      );
+    } finally {
+      setGuardando(false);
+    }
   };
 
-  const marcarTodasComoLeidas = () => {
-    setNotificaciones((actuales) =>
-      actuales.map((notificacion) => ({
-        ...notificacion,
-        leida: true,
-      }))
-    );
-  };
-
-  const eliminarNotificacion = (id: number) => {
-    setNotificaciones((actuales) =>
-      actuales.filter((notificacion) => notificacion.id !== id)
-    );
+  const marcarTodasComoLeidas = async () => {
+    setGuardando(true);
+    setError("");
+    try {
+      const res = await fetchSocio("/api/socio/notificaciones/leer-todas", {
+        method: "PATCH",
+      });
+      const data = await res.json();
+      if (!res.ok || data?.error) {
+        throw new Error(data?.error || "No se pudieron marcar todas como leídas.");
+      }
+      setNotificaciones((actuales) =>
+        actuales.map((notificacion) => ({
+          ...notificacion,
+          leida: true,
+          clase: "verde",
+        }))
+      );
+      onNoLeidasChange?.(0);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "No se pudieron marcar todas como leídas."
+      );
+    } finally {
+      setGuardando(false);
+    }
   };
 
   return (
@@ -186,6 +236,12 @@ export default function NotificacionesCliente() {
 
       {/* PANEL PRINCIPAL */}
 
+      {error && (
+        <div role="alert" style={{ color: "#b91c1c", background: "#fef2f2", padding: "12px 16px", borderRadius: "10px" }}>
+          {error}
+        </div>
+      )}
+
       <div className="noc-panel">
 
         <div className="noc-panel-encabezado">
@@ -198,7 +254,7 @@ export default function NotificacionesCliente() {
             type="button"
             className="noc-marcar-todas"
             onClick={marcarTodasComoLeidas}
-            disabled={noLeidas === 0}
+            disabled={noLeidas === 0 || guardando}
           >
             <CheckCheck size={16} />
             Marcar todas como leídas
@@ -266,6 +322,12 @@ export default function NotificacionesCliente() {
                   </div>
 
                   <p>{notificacion.descripcion}</p>
+                  {notificacion.respuesta && (
+                    <p className="noc-respuesta-oficial">
+                      <strong>Respuesta oficial BANUAT:</strong>{" "}
+                      {notificacion.respuesta}
+                    </p>
+                  )}
 
                   <div className="noc-notificacion-meta">
                     <span>{notificacion.categoria}</span>
@@ -282,20 +344,11 @@ export default function NotificacionesCliente() {
                       type="button"
                       title="Marcar como leída"
                       onClick={() => marcarComoLeida(notificacion.id)}
+                      disabled={guardando}
                     >
                       <CheckCircle2 size={17} />
                     </button>
                   )}
-
-                  <button
-                    type="button"
-                    title="Eliminar notificación"
-                    onClick={() =>
-                      eliminarNotificacion(notificacion.id)
-                    }
-                  >
-                    <Trash2 size={17} />
-                  </button>
                 </div>
               </article>
             );

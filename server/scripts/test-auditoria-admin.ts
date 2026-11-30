@@ -61,16 +61,38 @@ async function main() {
     'x-user-role': 'admin'
   };
 
-  const ts = Date.now().toString().slice(-5);
+  const ejecutivo = await prisma.app_users.findFirst({
+    where: {
+      is_enabled: true,
+      app_user_roles_app_user_roles_user_idToapp_users: {
+        some: {
+          roles: { code: { in: ['EJECUTIVO', 'EXECUTIVE'] } }
+        }
+      }
+    },
+    orderBy: { id: 'asc' },
+    select: { id: true, email: true }
+  });
+  if (!ejecutivo) {
+    throw new Error('No hay un ejecutivo activo para el alta de cliente de prueba.');
+  }
+  const ejecutivoHeaders = {
+    'x-user-id': ejecutivo.id.toString(),
+    'x-user-email': ejecutivo.email || '',
+    'x-user-role': 'ejecutivo'
+  };
+
+  const ts = Date.now().toString().slice(-8);
 
   /* =========================================================================
      AUD-001: Administración → Clientes (Sincronización accounts <-> customers.status)
   ========================================================================= */
   {
-    const rfcSocio = `AUDT91051${ts.slice(0, 4)}`;
-    const curpSocio = `AUDT910515HTSZR${ts.slice(0, 3)}`;
+    const rfcSocio = `AUDT91051${ts.slice(-4)}`;
+    const curpSocio = `AUDT910515HTSZR${ts.slice(-3)}`;
     const alta = await request('/escritorio/clientes', {
       method: 'POST',
+      headers: ejecutivoHeaders,
       body: JSON.stringify({
         nombre: `Roberto Auditoría ${ts}`,
         correo: `roberto.aud001.${ts}@banuat.mx`,

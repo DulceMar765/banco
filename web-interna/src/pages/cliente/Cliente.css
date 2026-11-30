@@ -265,6 +265,25 @@
   background: #ff7a1a;
 }
 
+.cl-notificacion .cl-insignia {
+  top: -6px;
+  right: -7px;
+  width: auto;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: #dc2626;
+  border: 2px solid #fff;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+}
+
 .cl-usuario {
   display: flex;
   align-items: center;

@@ -6,11 +6,91 @@ import { serializeData } from '../utils/serializer.js';
 import {
   isAreaCatalogAvailable,
   resolveActorUserId,
+  sanitizeErrorMessage,
   setMysqlSessionActor,
   writeAuditLog
 } from '../utils/systemState.js';
 
 export const socioRouter = Router();
+
+function separarRespuestaOficial(message: string) {
+  const [consulta = '', respuesta = ''] = message.split('\n---RESPUESTA---\n', 2);
+  return { consulta, respuesta };
+}
+
+function parsearDuda(notification: {
+  id: bigint;
+  title: string;
+  message: string;
+  created_at: Date;
+  status: string;
+}) {
+  const match = notification.title.match(/^\[DUDA\]\[([^\]]+)\]\[([^\]]+)\]\s*(.*)$/);
+  const { consulta, respuesta } = separarRespuestaOficial(notification.message);
+  const fecha = new Date(notification.created_at);
+  return {
+    id: notification.id.toString(),
+    asunto: match?.[3]?.trim() || 'Consulta general',
+    categoria: match?.[1] || 'General',
+    nombre: match?.[2] || '',
+    mensaje: consulta,
+    respuesta: respuesta.trim(),
+    fecha: fecha.toISOString(),
+    estado: respuesta.trim() ? 'Resuelta' : 'Pendiente',
+    leida: notification.status === 'READ'
+  };
+}
+
+async function obtenerActorSocio(req: Request, customerId: bigint) {
+  const actorId = await resolveActorUserId(req);
+  if (!actorId) return null;
+
+  const usuario = await prisma.app_users.findFirst({
+    where: {
+      id: actorId,
+      customer_id: customerId,
+      is_enabled: true
+    },
+    select: { id: true }
+  });
+  return usuario?.id ?? null;
+}
+
+function parsearCitaTurno(turno: {
+  id: bigint;
+  status: string;
+  created_at: Date;
+  notes: string | null;
+}) {
+  const marker = 'CITA_SOLICITADA|';
+  if (!turno.notes?.startsWith(marker)) return null;
+
+  try {
+    const data = JSON.parse(turno.notes.slice(marker.length)) as {
+      fecha?: string;
+      hora?: string;
+      motivo?: string;
+    };
+    const estado =
+      turno.status === 'COMPLETED'
+        ? 'Atendida'
+        : turno.status === 'CANCELLED' || turno.status === 'NO_SHOW'
+          ? 'Cancelada'
+          : turno.status === 'CALLED' || turno.status === 'IN_SERVICE'
+            ? 'Confirmada'
+            : 'Pendiente';
+    return {
+      id: turno.id.toString(),
+      fecha: data.fecha || '',
+      hora: data.hora || '',
+      motivo: data.motivo || 'Asesoría',
+      estado,
+      fechaSolicitud: turno.created_at
+    };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Obtiene el socio correspondiente al usuario que inició sesión.
@@ -23,31 +103,40 @@ async function obtenerClienteObjetivo(req: Request) {
   const rawCustomerId = req.headers['x-customer-id'];
   const rawEmail =
     req.headers['x-customer-email'] || req.query.email || '';
+  const rawUserId = req.headers['x-user-id'];
 
   const email = String(rawEmail).trim().toLowerCase();
   const customerIdStr = String(rawCustomerId || '').trim();
+  const userIdStr = String(rawUserId || '').trim();
 
-  if (!email && !/^\d+$/.test(customerIdStr)) {
+  if (!email && !/^\d+$/.test(customerIdStr) && !/^\d+$/.test(userIdStr)) {
     return null;
   }
 
-  const orConditions: any[] = [];
-  if (email) {
-    orConditions.push(
-      { email },
-      { username: email },
-      { customers: { email } }
-    );
-  }
-  if (/^\d+$/.test(customerIdStr)) {
-    orConditions.push({ customer_id: BigInt(customerIdStr) });
+  let where: any;
+  if (/^\d{1,20}$/.test(userIdStr)) {
+    where = {
+      id: BigInt(userIdStr),
+      ...( /^\d{1,20}$/.test(customerIdStr)
+        ? { customer_id: BigInt(customerIdStr) }
+        : {}),
+      is_enabled: true
+    };
+  } else if (/^\d{1,20}$/.test(customerIdStr)) {
+    where = { customer_id: BigInt(customerIdStr), is_enabled: true };
+  } else {
+    where = {
+      OR: [
+        { email },
+        { username: email },
+        { customers: { email } }
+      ],
+      is_enabled: true
+    };
   }
 
   const appUser = await prisma.app_users.findFirst({
-    where: {
-      OR: orConditions,
-      is_enabled: true
-    },
+    where,
     include: {
       customers: {
         include: {
@@ -352,7 +441,7 @@ socioRouter.get('/movimientos', async (req: Request, res: Response) => {
  * Devuelve por separado:
  * 1. Cuentas de ahorro del socio.
  * 2. Préstamos que ya fueron desembolsados y existen en loans.
- * 3. Solicitudes de préstamo enviadas, en revisión o aprobadas.
+ * 3. Todas las solicitudes de préstamo y producto del socio.
  *
  * Una solicitud aprobada todavía no es un préstamo contratado.
  */
@@ -416,15 +505,19 @@ socioRouter.get('/productos', async (req: Request, res: Response) => {
       estado: prestamo.status
     }));
 
-    // SOLICITUDES QUE TODAVÍA NO SON CONTRATOS DE PRÉSTAMO
+    // Solicitudes conservadas en loan_applications, incluidos rechazos y desembolsos.
     const solicitudesRaw = await prisma.loan_applications.findMany({
       where: {
         customer_id: cliente.id,
         status: {
           in: [
+            'DRAFT',
             'SUBMITTED',
             'UNDER_REVIEW',
-            'APPROVED'
+            'APPROVED',
+            'DISBURSED',
+            'REJECTED',
+            'CANCELLED'
           ]
         }
       },
@@ -440,6 +533,7 @@ socioRouter.get('/productos', async (req: Request, res: Response) => {
       id: solicitud.id.toString(),
       folio: `SOL-${solicitud.id.toString()}`,
       nombre: solicitud.financial_products.name,
+      tipoProducto: solicitud.financial_products.product_type,
       montoSolicitado: Number(solicitud.requested_amount),
       plazoMeses: solicitud.term_months,
       tasa: `${(
@@ -451,6 +545,37 @@ socioRouter.get('/productos', async (req: Request, res: Response) => {
       fechaDecision: solicitud.decision_at,
       comentario: solicitud.decision_comment
     }));
+
+    const solicitudesProductoRaw = await prisma.product_applications.findMany({
+      where: { customer_id: cliente.id },
+      include: { financial_products: true },
+      orderBy: { submitted_at: 'desc' }
+    });
+
+    const solicitudesProducto = solicitudesProductoRaw.map((solicitud) => {
+      const datos =
+        solicitud.application_data &&
+        typeof solicitud.application_data === 'object' &&
+        !Array.isArray(solicitud.application_data)
+          ? solicitud.application_data as Record<string, unknown>
+          : {};
+      const plazo = Number(datos.plazoMeses ?? datos.plazo_meses ?? 0);
+      return {
+        id: `PRODUCT-${solicitud.id.toString()}`,
+        folio: `PROD-${solicitud.id.toString()}`,
+        nombre: solicitud.financial_products.name,
+        tipoProducto: solicitud.financial_products.product_type,
+        montoSolicitado: Number(solicitud.requested_amount || 0),
+        plazoMeses: Number.isSafeInteger(plazo) && plazo > 0 ? plazo : null,
+        tasa: solicitud.proposed_annual_rate == null
+          ? 'No disponible'
+          : `${(Number(solicitud.proposed_annual_rate) * 100).toFixed(2)}% anual`,
+        estado: solicitud.status,
+        fechaSolicitud: solicitud.submitted_at,
+        fechaDecision: solicitud.decided_at,
+        comentario: solicitud.decision_comment
+      };
+    });
 
     // CATÁLOGO OFICIAL DE PRODUCTOS VIGENTES CONFIGURADOS EN ADMINISTRACIÓN
     const catalogoActivoClientes = await isAreaCatalogAvailable('Clientes');
@@ -483,7 +608,11 @@ socioRouter.get('/productos', async (req: Request, res: Response) => {
       serializeData({
         cuentas,
         prestamos,
-        solicitudes,
+        solicitudes: [...solicitudes, ...solicitudesProducto].sort(
+          (a, b) =>
+            (b.fechaSolicitud?.getTime() ?? 0) -
+            (a.fechaSolicitud?.getTime() ?? 0)
+        ),
         catalogoDisponible,
         catalogoHabilitado: catalogoActivoClientes
       })
@@ -889,27 +1018,383 @@ socioRouter.get('/notificaciones', async (req: Request, res: Response) => {
       }
     });
 
-    const formateadas = notificaciones.map((notificacion) => ({
-      id: notificacion.id.toString(),
-      titulo: notificacion.title,
-      mensaje: notificacion.message,
-      tipo: notificacion.notification_type,
-      fecha: notificacion.created_at.toISOString().slice(0, 10),
-      hora: new Date(
-        notificacion.created_at
-      ).toLocaleTimeString('es-MX', {
-        hour: '2-digit',
-        minute: '2-digit'
-      }),
-      leida: notificacion.status === 'READ'
-    }));
+    const formateadas = notificaciones.map((notificacion) => {
+      const duda = parsearDuda(notificacion);
+      const esDuda = notificacion.title.startsWith('[DUDA]');
+      const titleSinPrefijo = notificacion.title.replace(
+        /^\[DUDA\]\[[^\]]+\]\[[^\]]+\]\s*/,
+        ''
+      );
+      const fecha = new Date(notificacion.created_at);
+      return {
+        id: notificacion.id.toString(),
+        titulo: esDuda ? duda.asunto : titleSinPrefijo,
+        mensaje: esDuda ? duda.mensaje : notificacion.message,
+        respuesta: esDuda ? duda.respuesta : '',
+        categoria: esDuda ? duda.categoria : '',
+        tipo: notificacion.notification_type,
+        fecha: fecha.toISOString().slice(0, 10),
+        hora: fecha.toLocaleTimeString('es-MX', {
+          hour: '2-digit',
+          minute: '2-digit'
+        }),
+        leida: notificacion.status === 'READ'
+      };
+    });
 
     return res.json(serializeData(formateadas));
   } catch (error: any) {
     console.error('Error en /socio/notificaciones:', error);
+    const clean = sanitizeErrorMessage(error, 'No se pudieron consultar tus notificaciones.');
+    return res.status(clean.status).json({ error: clean.message });
+  }
+});
 
-    return res.status(500).json({
-      error: 'Error al consultar notificaciones: ' + error.message
+socioRouter.patch('/notificaciones/leer-todas', async (req: Request, res: Response) => {
+  try {
+    const cliente = await obtenerClienteObjetivo(req);
+    if (!cliente) {
+      return res.status(404).json({ error: 'Socio no localizado.' });
+    }
+
+    const actorId = await obtenerActorSocio(req, cliente.id);
+    if (!actorId) {
+      return res.status(403).json({ error: 'No se pudo validar la sesión del socio.' });
+    }
+
+    const actualizadas = await prisma.$transaction(async (tx) => {
+      await setMysqlSessionActor(tx, actorId);
+      const pendientes = await tx.customer_notifications.findMany({
+        where: {
+          customer_id: cliente.id,
+          status: { in: ['QUEUED', 'SENT', 'FAILED'] }
+        },
+        select: { id: true, title: true, status: true }
+      });
+      const ahora = new Date();
+
+      for (const notificacion of pendientes) {
+        await tx.customer_notifications.update({
+          where: { id: notificacion.id },
+          data: {
+            status: 'READ',
+            read_at: ahora,
+            ...(notificacion.status === 'QUEUED' ? { sent_at: ahora } : {})
+          }
+        });
+        await writeAuditLog({
+          db: tx,
+          actorUserId: actorId,
+          entityName: 'customer_notifications',
+          entityPk: notificacion.id,
+          action: 'UPDATE',
+          oldData: { status: notificacion.status },
+          newData: { status: 'READ', customer_id: cliente.id.toString() }
+        });
+      }
+
+      return pendientes.length;
     });
+
+    return res.json({ ok: true, actualizadas });
+  } catch (error: any) {
+    console.error('Error al marcar notificaciones como leídas:', error);
+    const clean = sanitizeErrorMessage(error, 'No se pudieron actualizar tus notificaciones.');
+    return res.status(clean.status).json({ error: clean.message });
+  }
+});
+
+socioRouter.patch('/notificaciones/:id/leer', async (req: Request, res: Response) => {
+  try {
+    const cliente = await obtenerClienteObjetivo(req);
+    if (!cliente) {
+      return res.status(404).json({ error: 'Socio no localizado.' });
+    }
+
+    const notificationId = String(req.params.id || '');
+    if (!/^\d{1,20}$/.test(notificationId)) {
+      return res.status(400).json({ error: 'El identificador de notificación no es válido.' });
+    }
+
+    const actorId = await obtenerActorSocio(req, cliente.id);
+    if (!actorId) {
+      return res.status(403).json({ error: 'No se pudo validar la sesión del socio.' });
+    }
+
+    const actualizada = await prisma.$transaction(async (tx) => {
+      await setMysqlSessionActor(tx, actorId);
+      const notificacion = await tx.customer_notifications.findFirst({
+        where: {
+          id: BigInt(notificationId),
+          customer_id: cliente.id
+        }
+      });
+      if (!notificacion) return null;
+      if (notificacion.status === 'READ') return notificacion;
+
+      const ahora = new Date();
+      const cambio = await tx.customer_notifications.update({
+        where: { id: notificacion.id },
+        data: {
+          status: 'READ',
+          read_at: ahora,
+          ...(notificacion.status === 'QUEUED' ? { sent_at: ahora } : {})
+        }
+      });
+      await writeAuditLog({
+        db: tx,
+        actorUserId: actorId,
+        entityName: 'customer_notifications',
+        entityPk: notificacion.id,
+        action: 'UPDATE',
+        oldData: { status: notificacion.status },
+        newData: { status: 'READ', customer_id: cliente.id.toString() }
+      });
+      return cambio;
+    });
+
+    if (!actualizada) {
+      return res.status(404).json({ error: 'No se encontró la notificación del socio.' });
+    }
+    return res.json({ ok: true, id: actualizada.id.toString(), leida: true });
+  } catch (error: any) {
+    console.error('Error al marcar notificación como leída:', error);
+    const clean = sanitizeErrorMessage(error, 'No se pudo actualizar la notificación.');
+    return res.status(clean.status).json({ error: clean.message });
+  }
+});
+
+socioRouter.get('/dudas', async (req: Request, res: Response) => {
+  try {
+    const cliente = await obtenerClienteObjetivo(req);
+    if (!cliente) {
+      return res.status(404).json({ error: 'Socio no localizado.' });
+    }
+
+    const dudas = await prisma.customer_notifications.findMany({
+      where: {
+        customer_id: cliente.id,
+        title: { startsWith: '[DUDA]' }
+      },
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }]
+    });
+    return res.json(serializeData(dudas.map(parsearDuda)));
+  } catch (error: any) {
+    console.error('Error al consultar dudas del socio:', error);
+    const clean = sanitizeErrorMessage(error, 'No se pudieron consultar tus dudas.');
+    return res.status(clean.status).json({ error: clean.message });
+  }
+});
+
+socioRouter.post('/dudas', async (req: Request, res: Response) => {
+  try {
+    const cliente = await obtenerClienteObjetivo(req);
+    if (!cliente) {
+      return res.status(404).json({ error: 'Socio no localizado.' });
+    }
+
+    const categoria = typeof req.body?.categoria === 'string' ? req.body.categoria.trim() : '';
+    const asunto = typeof req.body?.asunto === 'string' ? req.body.asunto.trim() : '';
+    const mensaje = typeof req.body?.descripcion === 'string'
+      ? req.body.descripcion.trim()
+      : typeof req.body?.mensaje === 'string'
+        ? req.body.mensaje.trim()
+        : '';
+    if (
+      categoria.length < 2 ||
+      categoria.length > 50 ||
+      /[\[\]]/.test(categoria) ||
+      asunto.length < 3 ||
+      asunto.length > 100 ||
+      !mensaje ||
+      mensaje.length > 1800 ||
+      mensaje.includes('---RESPUESTA---')
+    ) {
+      return res.status(400).json({ error: 'Categoría, asunto y mensaje válidos son obligatorios.' });
+    }
+
+    const actorId = await obtenerActorSocio(req, cliente.id);
+    if (!actorId) {
+      return res.status(403).json({ error: 'No se pudo validar la sesión del socio.' });
+    }
+
+    const nombre = [
+      cliente.first_name,
+      cliente.paternal_surname,
+      cliente.maternal_surname
+    ].filter(Boolean).join(' ');
+    const titulo = `[DUDA][${categoria}][${nombre}] ${asunto}`;
+    if (titulo.length > 180) {
+      return res.status(400).json({ error: 'El asunto y la categoría exceden el límite permitido.' });
+    }
+
+    const duda = await prisma.$transaction(async (tx) => {
+      await setMysqlSessionActor(tx, actorId);
+      const creada = await tx.customer_notifications.create({
+        data: {
+          customer_id: cliente.id,
+          title: titulo,
+          message: mensaje,
+          notification_type: 'GENERAL',
+          status: 'QUEUED'
+        }
+      });
+      await writeAuditLog({
+        db: tx,
+        actorUserId: actorId,
+        entityName: 'customer_notifications',
+        entityPk: creada.id,
+        action: 'INSERT',
+        newData: {
+          customer_id: cliente.id.toString(),
+          title: creada.title,
+          message: creada.message
+        }
+      });
+      return creada;
+    });
+
+    return res.status(201).json(serializeData(parsearDuda(duda)));
+  } catch (error: any) {
+    console.error('Error al registrar duda del socio:', error);
+    const clean = sanitizeErrorMessage(error, 'No se pudo registrar tu consulta.');
+    return res.status(clean.status).json({ error: clean.message });
+  }
+});
+
+socioRouter.get('/citas', async (req: Request, res: Response) => {
+  try {
+    const cliente = await obtenerClienteObjetivo(req);
+    if (!cliente) {
+      return res.status(404).json({ error: 'Socio no localizado.' });
+    }
+
+    const turnos = await prisma.service_turns.findMany({
+      where: {
+        customer_id: cliente.id,
+        notes: { startsWith: 'CITA_SOLICITADA|' }
+      },
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }]
+    });
+    return res.json(serializeData(
+      turnos.map(parsearCitaTurno).filter((cita) => cita !== null)
+    ));
+  } catch (error: any) {
+    console.error('Error al consultar citas del socio:', error);
+    const clean = sanitizeErrorMessage(error, 'No se pudieron consultar tus citas.');
+    return res.status(clean.status).json({ error: clean.message });
+  }
+});
+
+socioRouter.post('/citas', async (req: Request, res: Response) => {
+  try {
+    const cliente = await obtenerClienteObjetivo(req);
+    if (!cliente) {
+      return res.status(404).json({ error: 'Socio no localizado.' });
+    }
+
+    const fecha = typeof req.body?.fecha === 'string' ? req.body.fecha.trim() : '';
+    const hora = typeof req.body?.hora === 'string' ? req.body.hora.trim() : '';
+    const motivo = typeof req.body?.motivo === 'string' ? req.body.motivo.trim() : '';
+    const fechaParsed = /^\d{4}-\d{2}-\d{2}$/.test(fecha) ? new Date(`${fecha}T00:00:00.000Z`) : null;
+    if (
+      !fechaParsed ||
+      Number.isNaN(fechaParsed.getTime()) ||
+      fechaParsed.toISOString().slice(0, 10) !== fecha ||
+      !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(hora) ||
+      motivo.length < 2 ||
+      motivo.length > 220
+    ) {
+      return res.status(400).json({ error: 'Motivo, fecha y hora de cita válidos son obligatorios.' });
+    }
+
+    const actorId = await obtenerActorSocio(req, cliente.id);
+    if (!actorId) {
+      return res.status(403).json({ error: 'No se pudo validar la sesión del socio.' });
+    }
+    const [branch, turnType] = await Promise.all([
+      prisma.branches.findFirst({
+        where: { is_active: true },
+        orderBy: { id: 'asc' }
+      }),
+      prisma.turn_types.findFirst({
+        where: { code: 'TRAM-CONSULTA', service_area: 'DESK', is_active: true }
+      })
+    ]);
+    if (!branch || !turnType) {
+      return res.status(503).json({ error: 'El servicio de citas no está disponible en este momento.' });
+    }
+
+    const nombre = [
+      cliente.first_name,
+      cliente.paternal_surname,
+      cliente.maternal_surname
+    ].filter(Boolean).join(' ');
+    const datosCita = { fecha, hora, motivo };
+    const nota = `CITA_SOLICITADA|${JSON.stringify(datosCita)}`;
+    if (nota.length > 500) {
+      return res.status(400).json({ error: 'El motivo de la cita es demasiado extenso.' });
+    }
+
+    const cita = await prisma.$transaction(async (tx) => {
+      await setMysqlSessionActor(tx, actorId);
+      const turno = await tx.service_turns.create({
+        data: {
+          branch_id: branch.id,
+          customer_id: cliente.id,
+          turn_type_id: turnType.id,
+          priority_snapshot: turnType.priority,
+          service_area_snapshot: 'DESK',
+          status: 'WAITING',
+          notes: nota
+        }
+      });
+      const notificacion = await tx.customer_notifications.create({
+        data: {
+          customer_id: cliente.id,
+          title: 'Cita de asesoría solicitada',
+          message: `Tu solicitud de cita para el ${fecha} a las ${hora} fue recibida. Motivo: ${motivo}`,
+          notification_type: 'GENERAL',
+          status: 'QUEUED'
+        }
+      });
+      await writeAuditLog({
+        db: tx,
+        actorUserId: actorId,
+        entityName: 'service_turns',
+        entityPk: turno.id,
+        action: 'INSERT',
+        newData: {
+          customer_id: cliente.id.toString(),
+          branch_id: branch.id,
+          turn_type_id: turnType.id,
+          service_area_snapshot: 'DESK',
+          notes: nota
+        }
+      });
+      await writeAuditLog({
+        db: tx,
+        actorUserId: actorId,
+        entityName: 'customer_notifications',
+        entityPk: notificacion.id,
+        action: 'INSERT',
+        newData: {
+          customer_id: cliente.id.toString(),
+          title: notificacion.title
+        }
+      });
+      return turno;
+    });
+
+    return res.status(201).json(serializeData({
+      id: cita.id.toString(),
+      ...datosCita,
+      estado: 'Pendiente',
+      fechaSolicitud: cita.created_at
+    }));
+  } catch (error: any) {
+    console.error('Error al registrar cita del socio:', error);
+    const clean = sanitizeErrorMessage(error, 'No se pudo registrar tu cita.');
+    return res.status(clean.status).json({ error: clean.message });
   }
 });

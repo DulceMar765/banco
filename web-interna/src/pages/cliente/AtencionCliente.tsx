@@ -17,13 +17,13 @@ import {
   CalendarCheck,
 } from "lucide-react";
 
-import { getApiUrl, getSesionActual } from "../../services/auth";
+import { fetchSocio } from "../../services/auth";
 import "./AtencionCliente.css";
 
 type Pestaña = "mensajes" | "citas" | "historial";
 
 type Consulta = {
-  id: number;
+  id: string;
   asunto: string;
   categoria: string;
   mensaje: string;
@@ -32,7 +32,7 @@ type Consulta = {
 };
 
 type Cita = {
-  id: number;
+  id: string;
   motivo: string;
   fecha: string;
   hora: string;
@@ -44,26 +44,66 @@ function AtencionCliente() {
 
   const [consultas, setConsultas] = useState<Consulta[]>([]);
   const [citas, setCitas] = useState<Cita[]>([]);
+  const [cargandoAtencion, setCargandoAtencion] = useState(true);
+  const [guardandoConsulta, setGuardandoConsulta] = useState(false);
+  const [guardandoCita, setGuardandoCita] = useState(false);
+  const [errorAtencion, setErrorAtencion] = useState("");
 
   useEffect(() => {
-    fetch(getApiUrl("/api/admin/dudas"))
-      .then((res) => res.json())
-      .then((data) => {
-        if (Array.isArray(data) && data.length > 0) {
-          const mapeadas: Consulta[] = data.map((d: any) => ({
-            id: Number(d.id),
-            asunto: d.asunto,
-            categoria: d.categoria,
-            mensaje: d.respuesta
-              ? `${d.descripcion}\n\nRespuesta BANUAT: ${d.respuesta}`
-              : d.descripcion,
-            fecha: d.fecha,
-            estado: d.estado === "Atendida" ? "Resuelta" : "Pendiente",
-          }));
-          setConsultas(mapeadas);
+    let activo = true;
+    const cargarAtenciones = async () => {
+      try {
+        const [resDudas, resCitas] = await Promise.all([
+          fetchSocio("/api/socio/dudas"),
+          fetchSocio("/api/socio/citas"),
+        ]);
+        const [dataDudas, dataCitas] = await Promise.all([
+          resDudas.json(),
+          resCitas.json(),
+        ]);
+        if (!resDudas.ok || !Array.isArray(dataDudas)) {
+          throw new Error(dataDudas?.error || "No se pudieron cargar tus consultas.");
         }
-      })
-      .catch((err) => console.error("Error al cargar consultas del socio:", err));
+        if (!resCitas.ok || !Array.isArray(dataCitas)) {
+          throw new Error(dataCitas?.error || "No se pudieron cargar tus citas.");
+        }
+        if (!activo) return;
+        setConsultas(dataDudas.map((duda: any) => ({
+          id: String(duda.id),
+          asunto: String(duda.asunto || "Consulta general"),
+          categoria: String(duda.categoria || "General"),
+          mensaje: duda.respuesta
+            ? `${duda.mensaje}\n\nRespuesta oficial BANUAT: ${duda.respuesta}`
+            : String(duda.mensaje || ""),
+          fecha: String(duda.fecha || ""),
+          estado: duda.respuesta ? "Resuelta" : "Pendiente",
+        })));
+        setCitas(dataCitas.map((cita: any) => ({
+          id: String(cita.id),
+          motivo: String(cita.motivo),
+          fecha: String(cita.fecha),
+          hora: String(cita.hora),
+          estado: cita.estado,
+        })));
+        setErrorAtencion("");
+      } catch (error) {
+        console.error("Error al cargar consultas y citas del socio:", error);
+        if (activo) {
+          setErrorAtencion(
+            error instanceof Error
+              ? error.message
+              : "No se pudo cargar tu información de atención."
+          );
+        }
+      } finally {
+        if (activo) setCargandoAtencion(false);
+      }
+    };
+
+    void cargarAtenciones();
+    return () => {
+      activo = false;
+    };
   }, []);
 
   const [mostrarConsulta, setMostrarConsulta] = useState(false);
@@ -81,72 +121,79 @@ function AtencionCliente() {
 
   const registrarConsulta = async () => {
     if (!asunto.trim() || !mensaje.trim()) return;
-
-    const sesion = getSesionActual();
-    const nombreSocio = sesion?.nombre || "Juan Pérez Hernández";
-
+    setGuardandoConsulta(true);
+    setErrorAtencion("");
     try {
-      const res = await fetch(getApiUrl("/api/admin/dudas"), {
+      const res = await fetchSocio("/api/socio/dudas", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          cliente: nombreSocio,
           categoria,
           asunto: asunto.trim(),
           descripcion: mensaje.trim(),
         }),
       });
-      if (res.ok) {
-        const d = await res.json();
-        setConsultas((actuales) => [
-          {
-            id: Number(d.id),
-            asunto: d.asunto,
-            categoria: d.categoria,
-            mensaje: d.descripcion,
-            fecha: d.fecha,
-            estado: "Pendiente",
-          },
-          ...actuales,
-        ]);
-      } else {
-        throw new Error("Fallo red");
+      const data = await res.json();
+      if (!res.ok || data?.error) {
+        throw new Error(data?.error || "No se pudo enviar la consulta.");
       }
-    } catch {
-      const nuevaConsulta: Consulta = {
-        id: Date.now(),
-        asunto,
-        categoria,
-        mensaje,
-        fecha: new Date().toLocaleDateString("es-MX"),
+      setConsultas((actuales) => [{
+        id: String(data.id),
+        asunto: data.asunto,
+        categoria: data.categoria,
+        mensaje: data.mensaje,
+        fecha: data.fecha,
         estado: "Pendiente",
-      };
-      setConsultas((actuales) => [nuevaConsulta, ...actuales]);
+      }, ...actuales]);
+      setAsunto("");
+      setMensaje("");
+      setCategoria("Préstamos");
+      setMostrarConsulta(false);
+    } catch (error) {
+      setErrorAtencion(
+        error instanceof Error ? error.message : "No se pudo enviar la consulta."
+      );
+    } finally {
+      setGuardandoConsulta(false);
     }
-
-    setAsunto("");
-    setMensaje("");
-    setCategoria("Préstamos");
-    setMostrarConsulta(false);
   };
 
-  const registrarCita = () => {
+  const registrarCita = async () => {
     if (!motivoCita || !fechaCita || !horaCita) return;
-
-    const nuevaCita: Cita = {
-      id: Date.now(),
-      motivo: motivoCita,
-      fecha: fechaCita,
-      hora: horaCita,
-      estado: "Pendiente",
-    };
-
-    setCitas((actuales) => [nuevaCita, ...actuales]);
-
-    setMotivoCita("");
-    setFechaCita("");
-    setHoraCita("");
-    setMostrarCita(false);
+    setGuardandoCita(true);
+    setErrorAtencion("");
+    try {
+      const res = await fetchSocio("/api/socio/citas", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          motivo: motivoCita,
+          fecha: fechaCita,
+          hora: horaCita,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data?.error) {
+        throw new Error(data?.error || "No se pudo solicitar la cita.");
+      }
+      setCitas((actuales) => [{
+        id: String(data.id),
+        motivo: data.motivo,
+        fecha: data.fecha,
+        hora: data.hora,
+        estado: data.estado,
+      }, ...actuales]);
+      setMotivoCita("");
+      setFechaCita("");
+      setHoraCita("");
+      setMostrarCita(false);
+    } catch (error) {
+      setErrorAtencion(
+        error instanceof Error ? error.message : "No se pudo solicitar la cita."
+      );
+    } finally {
+      setGuardandoCita(false);
+    }
   };
 
   const consultasFiltradas = consultas.filter((consulta) =>
@@ -187,6 +234,17 @@ function AtencionCliente() {
           <Headset size={32} />
         </div>
       </div>
+
+      {errorAtencion && (
+        <div className="atc-error" role="alert">
+          {errorAtencion}
+        </div>
+      )}
+      {cargandoAtencion && (
+        <p className="atc-cargando" role="status">
+          Cargando tus consultas y citas…
+        </p>
+      )}
 
       {/* RESUMEN */}
       <div className="atc-resumen">
@@ -531,6 +589,10 @@ function AtencionCliente() {
               </button>
             </div>
 
+            {errorAtencion && (
+              <div className="atc-error" role="alert">{errorAtencion}</div>
+            )}
+
             <div className="atc-formulario">
               <label>Motivo de consulta</label>
               <select
@@ -572,10 +634,12 @@ function AtencionCliente() {
                 <button
                   className="atc-boton-principal"
                   onClick={registrarConsulta}
-                  disabled={!asunto.trim() || !mensaje.trim()}
+                  disabled={
+                    guardandoConsulta || !asunto.trim() || !mensaje.trim()
+                  }
                 >
                   <Send size={17} />
-                  Enviar consulta
+                  {guardandoConsulta ? "Enviando…" : "Enviar consulta"}
                 </button>
               </div>
             </div>
@@ -596,6 +660,10 @@ function AtencionCliente() {
                 <X size={21} />
               </button>
             </div>
+
+            {errorAtencion && (
+              <div className="atc-error" role="alert">{errorAtencion}</div>
+            )}
 
             <div className="atc-formulario">
               <label>Motivo de la visita</label>
@@ -644,10 +712,12 @@ function AtencionCliente() {
                 <button
                   className="atc-boton-principal"
                   onClick={registrarCita}
-                  disabled={!motivoCita || !fechaCita || !horaCita}
+                  disabled={
+                    guardandoCita || !motivoCita || !fechaCita || !horaCita
+                  }
                 >
                   <CalendarCheck size={17} />
-                  Solicitar cita
+                  {guardandoCita ? "Enviando…" : "Solicitar cita"}
                 </button>
               </div>
             </div>

@@ -374,6 +374,33 @@
   color: #888;
   font-size: 11px;
   line-height: 1.7;
+  white-space: pre-wrap;
+}
+
+.noc-respuesta {
+  padding: 10px 12px;
+  border-left: 3px solid #16a34a;
+  border-radius: 0 8px 8px 0;
+  background: #f0fdf4;
+  color: #166534 !important;
+}
+
+.noc-error {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid #fecaca;
+  border-radius: 10px;
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.noc-notificacion-contenido .noc-respuesta-oficial {
+  margin-top: 9px;
+  padding: 10px 12px;
+  color: #315a46;
+  background: #f0f8f3;
+  border-left: 3px solid #45a875;
+  border-radius: 0 8px 8px 0;
 }
 
 .noc-notificacion-meta {

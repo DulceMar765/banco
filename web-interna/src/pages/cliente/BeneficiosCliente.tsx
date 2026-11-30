@@ -168,6 +168,35 @@ export default function BeneficiosCliente() {
     };
   }, []);
 
+  useEffect(() => {
+    let activo = true;
+    fetchSocio("/api/lealtad/catalogo")
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok || data?.error) {
+          throw new Error(data?.error || "No fue posible consultar las recompensas.");
+        }
+        return data;
+      })
+      .then((data) => {
+        if (activo) setCatalogoPuntos(Array.isArray(data) ? data : []);
+      })
+      .catch((err) => {
+        console.error("Error al cargar recompensas:", err);
+        if (activo) {
+          setErrorUso(
+            err instanceof Error
+              ? err.message
+              : "No fue posible consultar las recompensas."
+          );
+        }
+      });
+
+    return () => {
+      activo = false;
+    };
+  }, []);
+
   const cargarDatosCanje = async () => {
     setCargandoUso(true);
     setErrorUso("");
@@ -464,7 +493,7 @@ export default function BeneficiosCliente() {
 
           <div>
             <span>Promociones activas</span>
-            <strong>3</strong>
+            <strong>{(datosBeneficios.promocionesVigentes || []).length}</strong>
             <small>Ofertas BANUAT vigentes</small>
           </div>
         </article>
@@ -524,6 +553,74 @@ export default function BeneficiosCliente() {
             </span>
           </button>
         </div>
+      </div>
+
+      <div className="bec-seccion">
+        <div className="bec-seccion-encabezado">
+          <div>
+            <h2>Recompensas activas</h2>
+            <p>Canjea artículos del catálogo oficial con tus puntos disponibles.</p>
+          </div>
+          <div className="bec-categoria-icono">
+            <Gift size={21} />
+          </div>
+        </div>
+
+        {errorUso && !modalUso && (
+          <div role="alert" style={{ color: "#b91c1c", background: "#fef2f2", padding: "12px 16px", borderRadius: "10px", marginBottom: "12px" }}>
+            {errorUso}
+          </div>
+        )}
+        {resultadoUso && !modalUso && (
+          <div role="status" style={{ color: "#166534", background: "#f0fdf4", padding: "12px 16px", borderRadius: "10px", marginBottom: "12px" }}>
+            {resultadoUso}
+          </div>
+        )}
+
+        {datosBeneficios.catalogoHabilitado === false ? (
+          <div className="bec-estado-modal">
+            El catálogo de beneficios está temporalmente deshabilitado.
+          </div>
+        ) : catalogoPuntos.length === 0 ? (
+          <div className="bec-estado-modal">
+            No hay recompensas activas disponibles en este momento.
+          </div>
+        ) : (
+          <div className="bec-lista-canje">
+            {catalogoPuntos.map((producto) => {
+              const puntosProducto = /^\d+$/.test(producto.puntosRequeridos)
+                ? BigInt(producto.puntosRequeridos)
+                : BigInt(0);
+              const puntosActuales = /^\d+$/.test(datosBeneficios.puntosActuales)
+                ? BigInt(datosBeneficios.puntosActuales)
+                : BigInt(0);
+              const alcanza = puntosProducto > BigInt(0) && puntosActuales >= puntosProducto;
+              const disponible = producto.disponible && producto.stock > 0;
+              return (
+                <article className="bec-producto-canje" key={producto.id}>
+                  <div className="bec-producto-canje-icono">
+                    <Gift size={20} />
+                  </div>
+                  <div className="bec-producto-canje-detalle">
+                    <strong>{producto.nombre}</strong>
+                    <span>{producto.proveedor} · {producto.temporada}</span>
+                    <small>
+                      {puntosProducto.toLocaleString("es-MX")} puntos · {producto.stock} disponibles
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className="bec-boton-secundario"
+                    onClick={() => canjearProducto(producto)}
+                    disabled={!alcanza || !disponible || enviandoSolicitud}
+                  >
+                    {enviandoSolicitud ? "Procesando…" : alcanza ? "Canjear" : "Puntos insuficientes"}
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* BENEFICIOS Y PROMOCIONES */}

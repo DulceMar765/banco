@@ -1,5 +1,5 @@
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
   LayoutDashboard,
   UserRound,
@@ -64,6 +64,11 @@ export default function Cliente({
   const [menuAbierto, setMenuAbierto] = useState(false);
   const [busqueda, setBusqueda] = useState("");
   const [nombreCliente, setNombreCliente] = useState("Juan Pérez");
+  const [notificacionesNoLeidas, setNotificacionesNoLeidas] = useState(0);
+
+  const actualizarNoLeidas = useCallback((count: number) => {
+    setNotificacionesNoLeidas(count);
+  }, []);
 
   useEffect(() => {
     fetchSocio("/api/socio/resumen")
@@ -74,6 +79,33 @@ export default function Cliente({
         }
       })
       .catch((err) => console.error("Error al cargar nombre socio:", err));
+
+    let activo = true;
+    const cargarNoLeidas = async () => {
+      try {
+        const res = await fetchSocio("/api/socio/notificaciones");
+        const data = await res.json();
+        if (!res.ok || !Array.isArray(data)) {
+          throw new Error(data?.error || "No se pudieron consultar las notificaciones.");
+        }
+        if (activo) {
+          setNotificacionesNoLeidas(
+            data.filter((notificacion: { leida?: boolean }) => !notificacion.leida).length
+          );
+        }
+      } catch (err) {
+        console.error("Error al consultar notificaciones no leídas:", err);
+      }
+    };
+    void cargarNoLeidas();
+    const intervalo = window.setInterval(cargarNoLeidas, 60000);
+    window.addEventListener("focus", cargarNoLeidas);
+
+    return () => {
+      activo = false;
+      window.clearInterval(intervalo);
+      window.removeEventListener("focus", cargarNoLeidas);
+    };
   }, []);
 
   const renderContenido = () => {
@@ -99,7 +131,7 @@ export default function Cliente({
         return <BeneficiosCliente/>;
       
       case "notificaciones":
-        return <NotificacionesCliente />;
+        return <NotificacionesCliente onNoLeidasChange={actualizarNoLeidas} />;
       
       case "atencion":
         return <AtencionCliente />;
@@ -231,9 +263,14 @@ export default function Cliente({
               className="cl-notificacion"
               onClick={() => setActivo("notificaciones")}
               title="Notificaciones"
+              aria-label={`Notificaciones${notificacionesNoLeidas ? `, ${notificacionesNoLeidas} sin leer` : ""}`}
             >
               <Bell size={20} />
-              <span />
+              {notificacionesNoLeidas > 0 && (
+                <span className="cl-insignia">
+                  {notificacionesNoLeidas > 99 ? "99+" : notificacionesNoLeidas}
+                </span>
+              )}
             </button>
 
             <div className="cl-usuario">

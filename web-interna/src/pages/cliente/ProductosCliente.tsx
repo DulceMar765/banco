@@ -24,14 +24,24 @@ type Productos = {
   catalogoHabilitado?: boolean;
 };
 
-const estadoSolicitud = (estado: string) => {
+const estadoSolicitud = (estado: string, tipoProducto?: string) => {
   switch (estado) {
+    case "DRAFT":
     case "SUBMITTED":
-      return "Enviada";
+      return "Enviada · Pendiente";
     case "UNDER_REVIEW":
+    case "IN_REVIEW":
       return "En revisión";
+    case "DISBURSED":
+      return "Desembolsada";
     case "APPROVED":
-      return "Aprobada · Pendiente de desembolso";
+      return tipoProducto === "LOAN"
+        ? "Aprobada · Pendiente de desembolso"
+        : "Aprobada";
+    case "REJECTED":
+      return "Rechazada";
+    case "CANCELLED":
+      return "Cancelada";
     default:
       return estado;
   }
@@ -177,13 +187,13 @@ export default function ProductosCliente() {
 
           </div>
 
-          {/* SOLICITUDES DE PRÉSTAMO */}
+          {/* SOLICITUDES FINANCIERAS */}
 
           <div className="prc-section-heading">
             <div>
-              <h2>Mis solicitudes de préstamo</h2>
+              <h2>Mis solicitudes financieras</h2>
               <p>
-                Consulta el estado de las solicitudes que has realizado.
+                Consulta el estado de tus solicitudes de préstamos y otros productos.
               </p>
             </div>
 
@@ -199,7 +209,7 @@ export default function ProductosCliente() {
 
               <div>
                 <h3>Seguimiento de solicitudes</h3>
-                <span>Estado de tus solicitudes de financiamiento</span>
+                <span>Estado de tus solicitudes de productos BANUAT</span>
               </div>
             </div>
 
@@ -210,7 +220,7 @@ export default function ProductosCliente() {
                 <h3>Sin solicitudes pendientes</h3>
 
                 <p>
-                  Cuando realices una solicitud de préstamo,
+                  Cuando realices una solicitud de producto,
                   podrás consultar aquí su estado.
                 </p>
               </div>
@@ -251,6 +261,7 @@ export default function ProductosCliente() {
                           }}
                         >
                           Folio: <code>{s.folio}</code>
+                          {s.tipoProducto && ` · ${s.tipoProducto}`}
                         </span>
                       </div>
 
@@ -259,14 +270,17 @@ export default function ProductosCliente() {
                           fontSize: "12px",
                           fontWeight: 600,
                           color:
-                            s.estado === "APPROVED"
+                            s.estado === "APPROVED" || s.estado === "DISBURSED"
                               ? "#15803d"
-                              : s.estado === "UNDER_REVIEW"
+                              : s.estado === "UNDER_REVIEW" ||
+                                s.estado === "IN_REVIEW"
                               ? "#b45309"
-                              : "#555",
+                              : s.estado === "REJECTED"
+                                ? "#b91c1c"
+                                : "#555",
                         }}
                       >
-                        {s.estado === "APPROVED" ? (
+                        {s.estado === "APPROVED" || s.estado === "DISBURSED" ? (
                           <CheckCircle2
                             size={14}
                             style={{
@@ -286,7 +300,7 @@ export default function ProductosCliente() {
                           />
                         )}
 
-                        {estadoSolicitud(s.estado)}
+                        {estadoSolicitud(s.estado, s.tipoProducto)}
                       </span>
                     </div>
 

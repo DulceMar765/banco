@@ -1,6 +1,6 @@
 import { prisma } from '../src/lib/prisma.js';
 
-const BASE_URL = 'http://localhost:3001/api';
+const BASE_URL = process.env.API_BASE_URL || 'http://localhost:3001/api';
 
 async function request(path: string, options: any = {}) {
   const url = `${BASE_URL}${path}`;
