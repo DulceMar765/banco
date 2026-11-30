@@ -87,6 +87,30 @@
   transform: translateY(-1px);
 }
 
+.mr-exportar:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+  transform: none;
+}
+
+.mr-error,
+.mr-cargando {
+  padding: 12px 15px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.mr-error {
+  border: 1px solid #e8b6b6;
+  background: #fff3f3;
+  color: #8e2d2d;
+}
+
+.mr-cargando {
+  background: #edf4ef;
+  color: #426d51;
+}
+
 /* FILTROS */
 
 .mr-filtros {
@@ -110,7 +134,8 @@
   font-weight: 650;
 }
 
-.mr-filtro select {
+.mr-filtro select,
+.mr-filtro input[type="date"] {
   min-width: 125px;
   padding: 9px 10px;
   border: 1px solid #e0e9e3;
@@ -123,6 +148,7 @@
 }
 
 .mr-filtro select:focus,
+.mr-filtro input[type="date"]:focus,
 .mr-busqueda:focus-within {
   border-color: #6c9a7c;
 }
@@ -640,7 +666,8 @@
     justify-content: space-between;
   }
 
-  .mr-filtro select {
+  .mr-filtro select,
+  .mr-filtro input[type="date"] {
     flex: 1;
   }
 

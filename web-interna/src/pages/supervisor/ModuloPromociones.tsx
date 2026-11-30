@@ -44,6 +44,8 @@ export default function ModuloPromociones({
   const [beneficio, setBeneficio] = useState('')
   const [fechaInicio, setFechaInicio] = useState('')
   const [fechaFin, setFechaFin] = useState('')
+  const [error, setError] = useState('')
+  const [procesando, setProcesando] = useState(false)
 
   const activas = promociones.filter(p => p.estado === 'Activa').length
   const programadas = promociones.filter(p => p.estado === 'Programada').length
@@ -52,8 +54,10 @@ export default function ModuloPromociones({
   const cargarPromocionesReales = async () => {
     try {
       const res = await fetch(getApiUrl('/api/admin/promociones'))
-      if (!res.ok) return
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.error || 'No se pudieron cargar las promociones.')
+      }
       if (Array.isArray(data?.promociones)) {
         setPromociones(
           data.promociones.map((p: any) => ({
@@ -68,13 +72,19 @@ export default function ModuloPromociones({
               p.estado === 'activa'
                 ? 'Activa'
                 : p.estado === 'programada'
-                ? 'Programada'
-                : 'Finalizada',
+                  ? 'Programada'
+                  : 'Finalizada',
           }))
         )
+      } else {
+        throw new Error('El servidor devolvió una respuesta de promociones inválida.')
       }
-    } catch {
-      // Ignorar fallos de red silenciosamente
+    } catch (loadError) {
+      setError(
+        loadError instanceof Error
+          ? loadError.message
+          : 'No se pudieron cargar las promociones.'
+      )
     }
   }
 
@@ -83,6 +93,7 @@ export default function ModuloPromociones({
   }, [])
 
   const crearPromocion = async () => {
+    setError('')
     if (
       !nombre.trim() ||
       !condicion.trim() ||
@@ -90,47 +101,70 @@ export default function ModuloPromociones({
       !fechaInicio ||
       !fechaFin
     ) {
-      alert('Completa todos los campos de la promoción.')
+      setError('Completa todos los campos de la promoción.')
+      return
+    }
+
+    const esFechaValida = (valor: string) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(valor)) return false
+      const [anio, mes, dia] = valor.split('-').map(Number)
+      if (anio < 2000 || anio > 2100) return false
+      const fecha = new Date(Date.UTC(anio, mes - 1, dia))
+      return fecha.toISOString().slice(0, 10) === valor
+    }
+
+    if (!esFechaValida(fechaInicio) || !esFechaValida(fechaFin)) {
+      setError('Ingresa fechas válidas en formato AAAA-MM-DD y con años entre 2000 y 2100.')
       return
     }
 
     if (fechaFin < fechaInicio) {
-      alert('La fecha de finalización no puede ser anterior al inicio.')
+      setError('La fecha de finalización no puede ser anterior al inicio.')
       return
     }
 
     const hoy = new Date().toISOString().slice(0, 10)
     const estadoInicial = fechaInicio > hoy ? 'programada' : 'activa'
 
-    const res = await fetch(getApiUrl('/api/admin/promociones'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        nombre: nombre.trim(),
-        tipo,
-        descripcion: `${beneficio.trim()} · Condición: ${condicion.trim()}`,
-        requisitos: condicion.trim(),
-        fechaInicio,
-        fechaFin,
-        estadoInicial,
-      }),
-    })
+    setProcesando(true)
+    try {
+      const res = await fetch(getApiUrl('/api/admin/promociones'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nombre: nombre.trim(),
+          tipo,
+          descripcion: `${beneficio.trim()} · Condición: ${condicion.trim()}`,
+          requisitos: condicion.trim(),
+          fechaInicio,
+          fechaFin,
+          estadoInicial,
+        }),
+      })
 
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok) {
-      alert(data.error || 'No se pudo guardar la promoción en MySQL.')
-      return
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.error || 'No se pudo guardar la promoción en MySQL.')
+      }
+
+      await cargarPromocionesReales()
+
+      setNombre('')
+      setTipo('Ahorro')
+      setCondicion('')
+      setBeneficio('')
+      setFechaInicio('')
+      setFechaFin('')
+      setMostrarFormulario(false)
+    } catch (saveError) {
+      setError(
+        saveError instanceof Error
+          ? saveError.message
+          : 'No se pudo guardar la promoción en MySQL.'
+      )
+    } finally {
+      setProcesando(false)
     }
-
-    await cargarPromocionesReales()
-
-    setNombre('')
-    setTipo('Ahorro')
-    setCondicion('')
-    setBeneficio('')
-    setFechaInicio('')
-    setFechaFin('')
-    setMostrarFormulario(false)
   }
 
   const eliminarPromocion = async (id: number) => {
@@ -220,6 +254,8 @@ export default function ModuloPromociones({
             <Plus size={19} /> Crear nueva promoción
           </h2>
 
+          {error && <div className="promo-error" role="alert">{error}</div>}
+
           <div className="promo-campos">
             <label>
               Nombre de la promoción
@@ -287,6 +323,7 @@ export default function ModuloPromociones({
               type="button"
               className="promo-boton-cancelar"
               onClick={() => setMostrarFormulario(false)}
+              disabled={procesando}
             >
               Cancelar
             </button>
@@ -295,8 +332,9 @@ export default function ModuloPromociones({
               type="button"
               className="promo-boton-crear"
               onClick={crearPromocion}
+              disabled={procesando}
             >
-              Crear promoción
+              {procesando ? 'Guardando...' : 'Crear promoción'}
             </button>
           </div>
         </section>
@@ -310,6 +348,10 @@ export default function ModuloPromociones({
             <p>Consulta y supervisa las ofertas creadas.</p>
           </div>
         </div>
+
+        {error && !mostrarFormulario && (
+          <div className="promo-error" role="alert">{error}</div>
+        )}
 
         {promociones.length === 0 ? (
           <div className="mp-vacio">
@@ -326,9 +368,9 @@ export default function ModuloPromociones({
               <article className="promo-item" key={p.id}>
                 <div className="promo-item__icono">
                   {p.tipo === 'Ahorro' ? <PiggyBank /> :
-                   p.tipo === 'Inversión' ? <TrendingUp /> :
-                   p.tipo === 'Préstamo' ? <Percent /> :
-                   p.tipo === 'Producto' ? <Tag /> : <Gift />}
+                    p.tipo === 'Inversión' ? <TrendingUp /> :
+                      p.tipo === 'Préstamo' ? <Percent /> :
+                        p.tipo === 'Producto' ? <Tag /> : <Gift />}
                 </div>
 
                 <div className="promo-item__contenido">

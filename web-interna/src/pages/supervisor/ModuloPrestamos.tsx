@@ -30,8 +30,24 @@ type HistorialPrestamo = {
   comportamientoPagos?: string | null
 }
 
+type DesglosePrestamo = {
+  cuotaMensualEstimada: number
+  tasaAnualPct: number
+  capitalTotal: number
+  capitalPrimeraCuota: number
+  interesesPrimeraCuota: number
+  interesesTotales: number
+}
+
+type RendimientoAhorro = {
+  cuentasActivas: number
+  saldoTotal: number
+  tasaAnualPromedio: number | null
+  rendimientoMensualEstimado: number | null
+}
+
 type SolicitudPrestamo = {
-  id: number
+  id: string
   folio: string
   cliente: string
   rfc: string
@@ -42,6 +58,8 @@ type SolicitudPrestamo = {
   ingresoComprobado: number | null
   gastosDeclarados: number | null
   cuotaEstimada: number | null
+  desglosePrestamo: DesglosePrestamo | null
+  rendimientoAhorro: RendimientoAhorro | null
   deudasActuales: number | null
   scoreRiesgo: number | null
   nivelRiesgo: NivelRiesgo
@@ -55,6 +73,9 @@ type SolicitudPrestamo = {
   motivoDudoso?: string
   estado: EstadoSolicitud
   motivoDecision?: string
+  tasaAutorizadaPct?: number
+  estadoDesembolso?: string | null
+  fechaAplicacionContable?: string | null
   fechaSolicitud: string
 }
 
@@ -63,6 +84,14 @@ const dinero = (cantidad: number) =>
     style: 'currency',
     currency: 'MXN',
     maximumFractionDigits: 0,
+  })
+
+const dineroDetallado = (cantidad: number) =>
+  cantidad.toLocaleString('es-MX', {
+    style: 'currency',
+    currency: 'MXN',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
   })
 
 function numeroOpcional(valor: unknown): number | null {
@@ -78,23 +107,6 @@ function obtenerEstado(estado: string): EstadoSolicitud {
   if (estado === 'APPROVED') return 'APROBADO'
   if (estado === 'REJECTED') return 'RECHAZADO'
   return 'PENDIENTE'
-}
-
-function obtenerSesionSupervisor(): number | null {
-  try {
-    const sesion = localStorage.getItem('banuat_sesion')
-
-    if (!sesion) return null
-
-    const usuario = JSON.parse(sesion)
-    const employeeId = Number(usuario.employeeId)
-
-    return Number.isInteger(employeeId) && employeeId > 0
-      ? employeeId
-      : null
-  } catch {
-    return null
-  }
 }
 
 export function formatearFecha(fecha?: string | null) {
@@ -113,7 +125,7 @@ export default function ModuloPrestamos({
   onVolver: () => void
 }) {
   const [solicitudes, setSolicitudes] = useState<SolicitudPrestamo[]>([])
-  const [seleccionadaId, setSeleccionadaId] = useState<number | null>(null)
+  const [seleccionadaId, setSeleccionadaId] = useState<string | null>(null)
   const [filtro, setFiltro] = useState<Filtro>('todas')
   const [tasaEditada, setTasaEditada] = useState<number>(18)
   const [motivoDecision, setMotivoDecision] = useState('')
@@ -153,23 +165,56 @@ export default function ModuloPrestamos({
         const mapeadas: SolicitudPrestamo[] = data.map((d: any, index: number) => {
           const montoSolicitado = numeroOpcional(d.montoSolicitado) ?? 0
           const plazoMeses = numeroOpcional(d.plazoMeses) ?? 0
-          const tasaPropuesta = numeroOpcional(d.tasaPropuesta) ?? 0
+          const tasaPropuesta =
+            numeroOpcional(d.tasaPropuestaPct) ??
+            (numeroOpcional(d.tasaPropuesta) ?? 0) * 100
 
           const ingreso = numeroOpcional(d.ingresosComprobados)
           const gastos = numeroOpcional(d.gastosDeclarados)
           const deudas = numeroOpcional(d.deudasActuales)
+          const desglosePrestamo = d.desglosePrestamo
+            ? {
+                cuotaMensualEstimada:
+                  numeroOpcional(
+                    d.desglosePrestamo.cuotaMensualEstimada
+                  ) ?? 0,
+                tasaAnualPct:
+                  numeroOpcional(d.desglosePrestamo.tasaAnualPct) ??
+                  tasaPropuesta,
+                capitalTotal:
+                  numeroOpcional(d.desglosePrestamo.capitalTotal) ??
+                  montoSolicitado,
+                capitalPrimeraCuota:
+                  numeroOpcional(
+                    d.desglosePrestamo.capitalPrimeraCuota
+                  ) ?? 0,
+                interesesPrimeraCuota:
+                  numeroOpcional(
+                    d.desglosePrestamo.interesesPrimeraCuota
+                  ) ?? 0,
+                interesesTotales:
+                  numeroOpcional(d.desglosePrestamo.interesesTotales) ?? 0,
+              }
+            : null
+          const rendimientoAhorro = d.rendimientoAhorro
+            ? {
+                cuentasActivas:
+                  numeroOpcional(d.rendimientoAhorro.cuentasActivas) ?? 0,
+                saldoTotal:
+                  numeroOpcional(d.rendimientoAhorro.saldoTotal) ?? 0,
+                tasaAnualPromedio: numeroOpcional(
+                  d.rendimientoAhorro.tasaAnualPromedio
+                ),
+                rendimientoMensualEstimado: numeroOpcional(
+                  d.rendimientoAhorro.rendimientoMensualEstimado
+                ),
+              }
+            : null
 
-          // La cuota es únicamente una estimación matemática.
-          // No representa una evaluación crediticia.
           const cuota =
-            plazoMeses > 0
-              ? numeroOpcional(d.cuotaEstimada) ??
-                Math.round(
-                  (montoSolicitado *
-                    (1 + tasaPropuesta / 100)) /
-                    plazoMeses
-                )
-              : null
+            numeroOpcional(d.cuotaEstimada) ??
+            desglosePrestamo?.cuotaMensualEstimada ??
+            null
 
           const historial: HistorialPrestamo[] = Array.isArray(
             d.historialPrestamos
@@ -200,7 +245,7 @@ export default function ModuloPrestamos({
             : 'no_evaluado'
 
           return {
-            id: Number(d.id) || index + 1,
+            id: String(d.id ?? index + 1),
             folio: String(
               d.folio ??
                 `SOL-${String(d.id ?? index + 1).padStart(3, '0')}`
@@ -214,6 +259,8 @@ export default function ModuloPrestamos({
             ingresoComprobado: ingreso,
             gastosDeclarados: gastos,
             cuotaEstimada: cuota,
+            desglosePrestamo,
+            rendimientoAhorro,
             deudasActuales: deudas,
             scoreRiesgo: evaluacionDisponible
               ? numeroOpcional(d.scoreRiesgo)
@@ -323,17 +370,13 @@ export default function ModuloPrestamos({
       return
     }
 
-    if (tasaEditada < 5 || tasaEditada > 50) {
+    if (
+      accion === 'APROBAR' &&
+      (!Number.isFinite(tasaEditada) ||
+        tasaEditada < 5 ||
+        tasaEditada > 50)
+    ) {
       setErrorValidacion('La tasa debe estar entre 5% y 50%.')
-      return
-    }
-
-    const supervisorId = obtenerSesionSupervisor()
-
-    if (!supervisorId) {
-      setErrorValidacion(
-        'No se pudo identificar al supervisor de la sesión. Cierra sesión e ingresa nuevamente.'
-      )
       return
     }
 
@@ -350,7 +393,6 @@ export default function ModuloPrestamos({
           body: JSON.stringify({
             aprobada: accion === 'APROBAR',
             motivo: motivoDecision.trim(),
-            supervisorId: String(supervisorId),
             tasaPropuesta: tasaEditada,
           }),
         }
@@ -376,7 +418,13 @@ export default function ModuloPrestamos({
                 ...solicitud,
                 estado: nuevoEstado,
                 motivoDecision: motivoDecision.trim(),
-                tasaPropuesta: tasaEditada,
+                tasaAutorizadaPct:
+                  numeroOpcional(resultado?.tasaAutorizadaPct) ??
+                  tasaEditada,
+                estadoDesembolso:
+                  resultado?.estadoDesembolso ?? null,
+                fechaAplicacionContable:
+                  resultado?.fechaAplicacionContable ?? null,
               }
             : solicitud
         )
@@ -386,7 +434,7 @@ export default function ModuloPrestamos({
         tipo: accion === 'APROBAR' ? 'aprobado' : 'rechazado',
         texto:
           accion === 'APROBAR'
-            ? `La solicitud ${seleccionada.folio} fue autorizada por el supervisor.`
+            ? `${resultado?.estadoDesembolso ?? 'Solicitud autorizada'}: ${seleccionada.folio}.`
             : `La solicitud ${seleccionada.folio} fue rechazada por el supervisor.`,
       })
 
@@ -572,7 +620,8 @@ export default function ModuloPrestamos({
                   Monto:{' '}
                   <strong>{dinero(seleccionada.montoSolicitado)}</strong>
                   {' '}• Plazo: {seleccionada.plazoMeses} meses • Tasa:{' '}
-                  {seleccionada.tasaPropuesta}% anual
+                  {seleccionada.tasaAutorizadaPct ??
+                    seleccionada.tasaPropuesta}% anual
                 </p>
               </div>
 
@@ -783,6 +832,139 @@ export default function ModuloPrestamos({
                   )}
                 </div>
               </article>
+
+              <article
+                className="mp-card"
+                aria-labelledby="titulo-desglose"
+              >
+                <h3 id="titulo-desglose" className="mp-titulo">
+                  <HandCoins size={16} aria-hidden="true" />
+                  Desglose informativo para el socio
+                </h3>
+
+                {seleccionada.desglosePrestamo ? (
+                  <>
+                    <dl className="mp-datos">
+                      <div>
+                        <dt>Cuota mensual estimada</dt>
+                        <dd>
+                          {dineroDetallado(
+                            seleccionada.desglosePrestamo
+                              .cuotaMensualEstimada
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Capital total solicitado</dt>
+                        <dd>
+                          {dineroDetallado(
+                            seleccionada.desglosePrestamo.capitalTotal
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Capital de la primera cuota</dt>
+                        <dd>
+                          {dineroDetallado(
+                            seleccionada.desglosePrestamo
+                              .capitalPrimeraCuota
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Interés de la primera cuota</dt>
+                        <dd>
+                          {dineroDetallado(
+                            seleccionada.desglosePrestamo
+                              .interesesPrimeraCuota
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Intereses totales estimados</dt>
+                        <dd>
+                          {dineroDetallado(
+                            seleccionada.desglosePrestamo.interesesTotales
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Tasa usada en la estimación</dt>
+                        <dd>
+                          {seleccionada.desglosePrestamo.tasaAnualPct.toFixed(
+                            2
+                          )}
+                          % anual
+                        </dd>
+                      </div>
+                    </dl>
+                    <small className="mp-nota">
+                      Estimación calculada por el servidor con el monto, plazo
+                      y tasa de la solicitud. No constituye un contrato ni un
+                      desembolso.
+                    </small>
+                  </>
+                ) : (
+                  <div className="mp-vacio">
+                    No hay datos suficientes para estimar la cuota.
+                  </div>
+                )}
+              </article>
+
+              <article
+                className="mp-card"
+                aria-labelledby="titulo-ahorro-paralelo"
+              >
+                <h3 id="titulo-ahorro-paralelo" className="mp-titulo">
+                  <Wallet size={16} aria-hidden="true" />
+                  Rendimiento paralelo en ahorro
+                </h3>
+
+                {seleccionada.rendimientoAhorro &&
+                seleccionada.rendimientoAhorro.cuentasActivas > 0 ? (
+                  <>
+                    <dl className="mp-datos">
+                      <div>
+                        <dt>Saldo en cuentas de ahorro activas</dt>
+                        <dd>
+                          {dineroDetallado(
+                            seleccionada.rendimientoAhorro.saldoTotal
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Tasa anual promedio ponderada</dt>
+                        <dd>
+                          {seleccionada.rendimientoAhorro.tasaAnualPromedio !==
+                          null
+                            ? `${seleccionada.rendimientoAhorro.tasaAnualPromedio.toFixed(2)}%`
+                            : 'No disponible'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Rendimiento mensual estimado</dt>
+                        <dd className="is-verde">
+                          {seleccionada.rendimientoAhorro
+                            .rendimientoMensualEstimado !== null
+                            ? dineroDetallado(
+                                seleccionada.rendimientoAhorro
+                                  .rendimientoMensualEstimado
+                              )
+                            : 'Tasa no registrada'}
+                        </dd>
+                      </div>
+                    </dl>
+                    <small className="mp-nota">
+                      Proyección basada en los saldos y tasas de las cuentas
+                      activas del socio; no representa intereses ya abonados.
+                    </small>
+                  </>
+                ) : (
+                  <div className="mp-vacio">
+                    El socio no tiene cuentas de ahorro activas registradas.
+                  </div>
+                )}
+              </article>
             </div>
 
             <article
@@ -857,7 +1039,7 @@ export default function ModuloPrestamos({
                   <div className="mp-decision__campos">
                     <div className="mp-campo">
                       <label htmlFor="tasa-ajuste">
-                        Tasa de interés propuesta anual (%)
+                        Tasa anual a autorizar (%)
                       </label>
 
                       <div className="mp-tasa">
@@ -888,8 +1070,17 @@ export default function ModuloPrestamos({
                       />
 
                       <small>
-                        Rango de referencia para el supervisor: 8% a 35%.
+                        Tasa validada por el servidor entre 5% y 50%. Si se
+                        ajusta, el valor original de la solicitud no se
+                        sobrescribe.
                       </small>
+                      {tasaEditada !== seleccionada.tasaPropuesta && (
+                        <small className="mp-nota">
+                          El desglose informativo sigue calculado con la tasa
+                          original solicitada; el ajuste quedará documentado
+                          en el dictamen.
+                        </small>
+                      )}
                     </div>
 
                     <div className="mp-campo mp-campo--motivo">
@@ -899,7 +1090,8 @@ export default function ModuloPrestamos({
 
                       <textarea
                         id="motivo-decision"
-                        placeholder="Indica el motivo detallado de autorización o rechazo para auditoría..."
+                        maxLength={700}
+                        placeholder="Indica el motivo y, si aplica, las condiciones autorizadas. Quedarán registradas en la aprobación..."
                         value={motivoDecision}
                         onChange={(e) =>
                           setMotivoDecision(e.target.value)
@@ -908,7 +1100,8 @@ export default function ModuloPrestamos({
                       />
 
                       <small>
-                        La justificación se envía al servidor para su registro.
+                        El comentario se registra en la aprobación y en la
+                        auditoría automática del trigger.
                       </small>
                     </div>
                   </div>
@@ -957,7 +1150,10 @@ export default function ModuloPrestamos({
 
                   <div>
                     <strong>
-                      Dictamen emitido: Solicitud {seleccionada.estado}
+                      {seleccionada.estado === 'APROBADO'
+                        ? seleccionada.estadoDesembolso ??
+                          'Autorizado - Pendiente de Desembolso'
+                        : `Dictamen emitido: Solicitud ${seleccionada.estado}`}
                     </strong>
 
                     {seleccionada.motivoDecision && (
@@ -973,16 +1169,25 @@ export default function ModuloPrestamos({
                     )}
 
                     {seleccionada.estado === 'APROBADO' && (
-                      <p
-                        style={{
-                          margin: '0.4rem 0 0',
-                          color: '#b45309',
-                          fontWeight: 600,
-                        }}
-                      >
-                        Autorizado - Pendiente de desembolso. La aprobación
-                        no significa que el dinero ya haya sido entregado.
-                      </p>
+                      <>
+                        <p
+                          style={{
+                            margin: '0.4rem 0 0',
+                            color: '#b45309',
+                            fontWeight: 600,
+                          }}
+                        >
+                          El desembolso físico sigue deshabilitado; la
+                          autorización no significa que el dinero ya fue
+                          entregado.
+                        </p>
+                        {seleccionada.fechaAplicacionContable && (
+                          <p style={{ margin: '0.25rem 0 0' }}>
+                            Fecha contable prevista:{' '}
+                            {seleccionada.fechaAplicacionContable}
+                          </p>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>

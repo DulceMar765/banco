@@ -1,32 +1,116 @@
 
 import { Router, Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
+import { PROJECT_PARAMETERS } from '../config/parameters.js';
 import { serializeData } from '../utils/serializer.js';
+import {
+  resolveActorUserId,
+  sanitizeErrorMessage,
+  setMysqlSessionActor
+} from '../utils/systemState.js';
 
 export const prestamosRouter = Router();
+
+type CuentaAhorroActiva = {
+  balance: Prisma.Decimal;
+  financial_products: {
+    product_type: string;
+    default_annual_rate: Prisma.Decimal | null;
+  };
+};
+
+function calcularDesglosePrestamo(
+  capital: Prisma.Decimal,
+  tasaAnual: Prisma.Decimal,
+  plazoMeses: number
+) {
+  const tasaMensual = tasaAnual.div(12);
+  const cuotaMensual =
+    tasaMensual.isZero()
+      ? capital.div(plazoMeses).toDecimalPlaces(2)
+      : (() => {
+          const factor = new Prisma.Decimal(1)
+            .plus(tasaMensual)
+            .pow(plazoMeses);
+          return capital
+            .mul(tasaMensual)
+            .mul(factor)
+            .div(factor.minus(1))
+            .toDecimalPlaces(2);
+        })();
+  const interesesPrimeraCuota = capital
+    .mul(tasaMensual)
+    .toDecimalPlaces(2);
+
+  return {
+    cuotaMensualEstimada: cuotaMensual,
+    tasaAnualPct: tasaAnual.mul(100),
+    capitalTotal: capital,
+    capitalPrimeraCuota: cuotaMensual
+      .minus(interesesPrimeraCuota)
+      .toDecimalPlaces(2),
+    interesesPrimeraCuota,
+    interesesTotales: cuotaMensual
+      .mul(plazoMeses)
+      .minus(capital)
+      .toDecimalPlaces(2)
+  };
+}
+
+function calcularRendimientoAhorro(cuentas: CuentaAhorroActiva[]) {
+  const cuentasAhorro = cuentas.filter(
+    (cuenta) =>
+      cuenta.financial_products.product_type === 'DEPOSIT_ACCOUNT'
+  );
+  const saldoTotal = cuentasAhorro.reduce(
+    (total, cuenta) => total.plus(cuenta.balance),
+    new Prisma.Decimal(0)
+  );
+  const cuentasConTasa = cuentasAhorro.filter(
+    (cuenta) => cuenta.financial_products.default_annual_rate !== null
+  );
+  const rendimientoMensual = cuentasConTasa.reduce(
+    (total, cuenta) =>
+      total.plus(
+        cuenta.balance
+          .mul(cuenta.financial_products.default_annual_rate!)
+          .div(12)
+      ),
+    new Prisma.Decimal(0)
+  ).toDecimalPlaces(2);
+
+  return {
+    cuentasActivas: cuentasAhorro.length,
+    saldoTotal,
+    tasaAnualPromedio: saldoTotal.isZero()
+      ? null
+      : rendimientoMensual.mul(12).div(saldoTotal).mul(100),
+    rendimientoMensualEstimado:
+      cuentasConTasa.length > 0 ? rendimientoMensual : null
+  };
+}
 
 /**
  * Determina si una fecha corresponde al último día del mes.
  */
 function esUltimoDiaDelMes(fecha: Date) {
   return (
-    fecha.getDate() ===
+    fecha.getUTCDate() ===
     new Date(
-      fecha.getFullYear(),
-      fecha.getMonth() + 1,
-      0
-    ).getDate()
+      Date.UTC(fecha.getUTCFullYear(), fecha.getUTCMonth() + 1, 0)
+    ).getUTCDate()
   );
 }
 
 /**
  * Calcula la fecha contable de autorización.
  */
-function fechaContableDeAutorizacion(fecha: Date) {
+export function fechaContableDeAutorizacion(fecha: Date) {
   const fechaContable = new Date(fecha);
 
   if (esUltimoDiaDelMes(fecha)) {
-    fechaContable.setDate(fechaContable.getDate() + 1);
+    fechaContable.setUTCDate(fechaContable.getUTCDate() + 1);
   }
 
   return fechaContable;
@@ -85,6 +169,19 @@ prestamosRouter.get(
                 orderBy: {
                   created_at: 'desc'
                 }
+              },
+              accounts: {
+                where: {
+                  status: 'ACTIVE'
+                },
+                include: {
+                  financial_products: {
+                    select: {
+                      product_type: true,
+                      default_annual_rate: true
+                    }
+                  }
+                }
               }
             }
           },
@@ -127,6 +224,17 @@ prestamosRouter.get(
         const ingresosDeclarados = ingresoDeclarado
           ? Number(ingresoDeclarado.monthly_amount)
           : null;
+        const tasaAnual = new Prisma.Decimal(
+          solicitud.proposed_annual_rate
+        );
+        const desglosePrestamo = calcularDesglosePrestamo(
+          new Prisma.Decimal(solicitud.requested_amount),
+          tasaAnual,
+          solicitud.term_months
+        );
+        const rendimientoAhorro = calcularRendimientoAhorro(
+          cliente?.accounts ?? []
+        );
 
         /*
          * HISTORIAL CREDITICIO
@@ -227,6 +335,9 @@ prestamosRouter.get(
           tasaPropuesta: Number(
             solicitud.proposed_annual_rate
           ),
+          tasaPropuestaPct: tasaAnual.mul(100),
+          desglosePrestamo,
+          rendimientoAhorro,
 
           estado: solicitud.status,
 
@@ -323,12 +434,21 @@ prestamosRouter.post(
   '/:id/autorizar',
   async (req: Request, res: Response) => {
     try {
+      if (
+        !/^\d+$/.test(req.params.id) ||
+        BigInt(req.params.id) <= BigInt(0)
+      ) {
+        return res.status(400).json({
+          error: 'El identificador de la solicitud no es válido.'
+        });
+      }
+
       const solicitudId = BigInt(req.params.id);
 
       const {
         aprobada,
         motivo,
-        supervisorId
+        tasaPropuesta
       } = req.body;
 
       /*
@@ -345,17 +465,13 @@ prestamosRouter.post(
         });
       }
 
-      if (
-        !supervisorId ||
-        !/^\d+$/.test(String(supervisorId))
-      ) {
+      const motivoLimpio = String(motivo).trim();
+      if (motivoLimpio.length > 700) {
         return res.status(400).json({
           error:
-            'No se recibió un identificador válido del supervisor.'
+            'La justificación no puede exceder 700 caracteres.'
         });
       }
-
-      const appUserId = BigInt(supervisorId);
 
       /*
        * BUSCAR SOLICITUD
@@ -400,59 +516,93 @@ prestamosRouter.post(
         });
       }
 
+      const actorId = await resolveActorUserId(req, {
+        fallbackRoleCodes: ['SUPERVISOR', 'ADMIN']
+      });
+
+      if (!actorId) {
+        return res.status(403).json({
+          error:
+            'No fue posible identificar a un supervisor o administrador para registrar la resolución.'
+        });
+      }
+
       const decision = aprobada
         ? 'APPROVED'
         : 'REJECTED';
-
       const decisionAt = new Date();
+      const fechaContable = aprobada
+        ? fechaContableDeAutorizacion(decisionAt)
+        : null;
+      const tasaOriginal = new Prisma.Decimal(
+        solicitud.proposed_annual_rate
+      ).mul(100);
+
+      let tasaAutorizada = tasaOriginal;
+      if (aprobada && tasaPropuesta !== undefined && tasaPropuesta !== null) {
+        const tasaTexto = String(tasaPropuesta).trim();
+        if (!/^\d+(?:\.\d{1,4})?$/.test(tasaTexto)) {
+          return res.status(400).json({
+            error: 'La tasa ajustada debe ser un porcentaje numérico válido.'
+          });
+        }
+
+        tasaAutorizada = new Prisma.Decimal(tasaTexto);
+        if (
+          tasaAutorizada.lessThan(5) ||
+          tasaAutorizada.greaterThan(50)
+        ) {
+          return res.status(400).json({
+            error: 'La tasa anual autorizada debe estar entre 5% y 50%.'
+          });
+        }
+      }
+
+      const tasaAjustada =
+        aprobada && !tasaAutorizada.equals(tasaOriginal);
+      const comentarioAprobacion = aprobada
+        ? [
+            `Justificación: ${motivoLimpio}`,
+            `Tasa solicitada: ${tasaOriginal.toFixed(2)}% anual.`,
+            `Tasa autorizada: ${tasaAutorizada.toFixed(2)}% anual.`,
+            tasaAjustada
+              ? 'La tasa aprobada difiere de la solicitud; los términos enviados permanecen inmutables.'
+              : null,
+            fechaContable
+              ? `Fecha contable prevista: ${fechaContable.toISOString().split('T')[0]}.`
+              : null
+          ]
+            .filter(Boolean)
+            .join(' ')
+        : motivoLimpio;
+
+      if (comentarioAprobacion.length > 1000) {
+        return res.status(400).json({
+          error:
+            'La justificación y los datos de trazabilidad exceden el límite permitido.'
+        });
+      }
 
       /*
-       * REGISTRAR DECISIÓN Y AUDITORÍA
+       * REGISTRAR DECISIÓN
        *
-       * Todas las operaciones se ejecutan juntas.
-       * Si alguna falla, se revierte la transacción.
+       * trg_loan_approval_after_insert actualiza la solicitud y genera
+       * las entradas de audit_logs; no se repite esa escritura aquí.
        */
       const approval = await prisma.$transaction(
         async (tx) => {
+          await setMysqlSessionActor(tx, actorId);
+
           const registro =
             await tx.loan_approvals.create({
               data: {
                 loan_application_id: solicitudId,
-                supervisor_user_id: appUserId,
+                supervisor_user_id: actorId,
                 decision,
-                comment: String(motivo).trim()
+                decided_at: decisionAt,
+                comment: comentarioAprobacion
               }
             });
-
-          await tx.loan_applications.update({
-            where: {
-              id: solicitudId
-            },
-
-            data: {
-              status: decision,
-              decision_at: decisionAt,
-              decision_comment: String(motivo).trim()
-            }
-          });
-
-          await tx.audit_logs.create({
-            data: {
-              actor_user_id: appUserId,
-              entity_name: 'loan_applications',
-              entity_pk: solicitudId.toString(),
-              action: 'UPDATE',
-
-              new_data: JSON.stringify({
-                status: decision,
-                decision,
-                comment: String(motivo).trim(),
-                decision_at: decisionAt.toISOString()
-              }),
-
-              connection_id: BigInt(1)
-            }
-          });
 
           return registro;
         }
@@ -470,15 +620,22 @@ prestamosRouter.post(
 
           estado: decision,
 
-          desembolsoHabilitado: false,
+          tasaAutorizadaPct: tasaAutorizada,
+          desembolsoHabilitado:
+            PROJECT_PARAMETERS.LOANS.DISBURSEMENTS_ENABLED,
+          estadoDesembolso:
+            aprobada && !PROJECT_PARAMETERS.LOANS.DISBURSEMENTS_ENABLED
+              ? 'Autorizado - Pendiente de Desembolso'
+              : null,
 
-          fechaAplicacionContable: aprobada
-            ? fechaContableDeAutorizacion(decisionAt)
+          fechaAplicacionContable: fechaContable
+            ? fechaContable
                 .toISOString()
                 .split('T')[0]
             : null,
 
-          mensajeDesembolso: aprobada
+          mensajeDesembolso:
+            aprobada && !PROJECT_PARAMETERS.LOANS.DISBURSEMENTS_ENABLED
             ? 'Autorizado - Pendiente de Desembolso. Los desembolsos físicos están temporalmente restringidos.'
             : null
         })
@@ -490,10 +647,12 @@ prestamosRouter.post(
         error
       );
 
-      return res.status(500).json({
-        error:
-          error.message ||
-          'Error al procesar la solicitud de préstamo.'
+      const clean = sanitizeErrorMessage(
+        error,
+        'No se pudo procesar la resolución del préstamo.'
+      );
+      return res.status(clean.status).json({
+        error: clean.message
       });
     }
   }

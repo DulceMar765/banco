@@ -15,11 +15,12 @@ import {
   CreditCard,
   Clock,
 } from 'lucide-react';
+import { getApiUrl, getSesionActual } from '../../services/auth';
 
 import './ModuloClientes.css';
 
 type Producto = {
-  id: number;
+  id: string;
   tipo: 'Cuenta bancaria' | 'Ahorro' | 'Préstamo';
   nombre: string;
   saldo: number;
@@ -31,22 +32,24 @@ type Producto = {
 };
 
 type Cliente = {
-  id: number;
+  id: string;
   nombre: string;
   rfc: string;
   correo: string;
   telefono: string;
+  direccion: string;
   fechaRegistro: string;
   ingresos: number;
   gastos: number;
   otrasDeudas: number;
-  estado: 'Activo' | 'En revisión' | 'Atrasado' | 'Suspendido' | 'Rechazado';
+  estadoRaw: string;
+  estado: 'Activo' | 'En revisión' | 'Atrasado' | 'Suspendido' | 'Inactivo' | 'Rechazado';
   productos: Producto[];
 };
 
 type Modificacion = {
-  id: number;
-  clienteId: number;
+  id: string;
+  clienteId: string;
   cliente: string;
   campo: string;
   anterior: string;
@@ -57,17 +60,13 @@ type Modificacion = {
 };
 
 type Edicion = {
+  telefono: string;
+  correo: string;
+  direccion: string;
   ingresos: string;
-  gastos: string;
-  otrasDeudas: string;
-  frecuencia: string;
-  fechaPago: string;
-  pagoMensual: string;
-  tasa: string;
+  estado: string;
   motivo: string;
 };
-
-const SUPERVISOR_ACTUAL = 'Carlos Ramírez';
 
 const clientesIniciales: Cliente[] = [];
 
@@ -84,6 +83,104 @@ const fechaActual = () =>
     timeStyle: 'short',
   });
 
+function estadoLegible(estado: string): Cliente['estado'] {
+  switch (estado.toUpperCase()) {
+    case 'PENDING':
+      return 'En revisión';
+    case 'BLOCKED':
+      return 'Suspendido';
+    case 'INACTIVE':
+      return 'Inactivo';
+    case 'REJECTED':
+      return 'Rechazado';
+    default:
+      return 'Activo';
+  }
+}
+
+function mapearCliente(dato: Record<string, unknown>): Cliente {
+  const estadoRaw = String(dato.statusRaw || dato.estado || 'ACTIVE').toUpperCase();
+  return {
+    id: String(dato.id),
+    nombre: String(dato.nombre || ''),
+    rfc: String(dato.rfc || ''),
+    correo: String(dato.correo || ''),
+    telefono: String(dato.telefono || ''),
+    direccion: String(dato.direccion || ''),
+    fechaRegistro: String(dato.fechaRegistro || ''),
+    ingresos: Number(dato.ingresos || 0),
+    gastos: Number(dato.gastos || 0),
+    otrasDeudas: Number(dato.otrasDeudas || 0),
+    estadoRaw,
+    estado:
+      dato.estado === 'Atrasado'
+        ? 'Atrasado'
+        : estadoLegible(estadoRaw),
+    productos: Array.isArray(dato.productos)
+      ? dato.productos.map((producto) => {
+          const item = producto as Record<string, unknown>;
+          return {
+            id: String(item.id),
+            tipo: String(item.tipo || 'Ahorro') as Producto['tipo'],
+            nombre: String(item.nombre || ''),
+            saldo: Number(item.saldo || 0),
+            pagoMensual: Number(item.pagoMensual || 0),
+            tasa: Number(item.tasa || 0),
+            frecuencia: String(item.frecuencia || ''),
+            fechaPago: String(item.fechaPago || ''),
+            estado: String(item.estado || ''),
+          };
+        })
+      : [],
+  };
+}
+
+async function obtenerClientes(): Promise<Cliente[]> {
+  const respuesta = await fetch(getApiUrl('/api/clientes'));
+  if (!respuesta.ok) {
+    throw new Error('No fue posible consultar los clientes.');
+  }
+
+  const datos: unknown = await respuesta.json();
+  if (!Array.isArray(datos)) {
+    throw new Error('El servidor devolvió un formato de clientes inválido.');
+  }
+
+  return datos.map((dato) => mapearCliente(dato as Record<string, unknown>));
+}
+
+async function obtenerHistorial(
+  clienteId: string,
+  nombreCliente: string
+): Promise<Modificacion[]> {
+  const respuesta = await fetch(
+    getApiUrl(`/api/clientes/${clienteId}/modificaciones`)
+  );
+  if (!respuesta.ok) {
+    throw new Error('No fue posible consultar el historial del cliente.');
+  }
+
+  const datos: unknown = await respuesta.json();
+  if (!Array.isArray(datos)) {
+    throw new Error('El servidor devolvió un formato de historial inválido.');
+  }
+
+  return datos.map((dato, indice) => {
+    const item = dato as Record<string, unknown>;
+    return {
+      id: String(item.id || indice + 1),
+      clienteId: String(item.clienteId || clienteId),
+      cliente: nombreCliente,
+      campo: String(item.campo || 'Condición de pago'),
+      anterior: String(item.anterior || '—'),
+      nuevo: String(item.nuevo || '—'),
+      supervisor: String(item.supervisor || 'Supervisor'),
+      fecha: String(item.fecha || fechaActual()),
+      motivo: String(item.motivo || 'Ajuste autorizado'),
+    };
+  });
+}
+
 export default function ModuloClientes({
   onVolver,
 }: {
@@ -93,50 +190,19 @@ export default function ModuloClientes({
   const [errorCarga, setErrorCarga] = useState('');
   const [busqueda, setBusqueda] = useState('');
   const [clienteSeleccionado, setClienteSeleccionado] =
-    useState<number | null>(null);
-  const [prestamoSeleccionado, setPrestamoSeleccionado] =
-    useState<number | null>(null);
+    useState<string | null>(null);
   const [mostrarEdicion, setMostrarEdicion] = useState(false);
   const [mostrarHistorial, setMostrarHistorial] = useState(false);
   const [historial, setHistorial] = useState<Modificacion[]>([]);
+  const [guardando, setGuardando] = useState(false);
 
   useEffect(() => {
     let activo = true;
 
-    fetch('http://localhost:3001/api/clientes')
-      .then(async (respuesta) => {
-        if (!respuesta.ok) throw new Error('No fue posible consultar los clientes.');
-        return respuesta.json();
-      })
-      .then((datos: Array<Record<string, unknown>>) => {
+    obtenerClientes()
+      .then((datos) => {
         if (!activo) return;
-        setClientes(
-          datos.map((dato) => ({
-            id: Number(dato.id),
-            nombre: String(dato.nombre || ''),
-            rfc: String(dato.rfc || ''),
-            correo: String(dato.correo || ''),
-            telefono: String(dato.telefono || ''),
-            fechaRegistro: String(dato.fechaRegistro || ''),
-            ingresos: Number(dato.ingresos || 0),
-            gastos: Number(dato.gastos || 0),
-            otrasDeudas: Number(dato.otrasDeudas || 0),
-            estado:
-              dato.estado === 'Atrasado' ||
-              dato.estado === 'En revisión' ||
-              dato.estado === 'Suspendido' ||
-              dato.estado === 'Rechazado'
-                ? (dato.estado as Cliente['estado'])
-                : 'Activo',
-            productos: Array.isArray(dato.productos)
-              ? dato.productos.map((producto) => ({
-                  ...(producto as Producto),
-                  id: Number((producto as Producto).id),
-                  saldo: Number((producto as Producto).saldo || 0),
-                }))
-              : [],
-          }))
-        );
+        setClientes(datos);
         setErrorCarga('');
       })
       .catch((error: Error) => {
@@ -153,25 +219,11 @@ export default function ModuloClientes({
     if (!clienteSeleccionado) return;
     let activo = true;
 
-    fetch(`http://localhost:3001/api/clientes/${clienteSeleccionado}/modificaciones`)
-      .then((res) => (res.ok ? res.json() : []))
-      .then((data: any[]) => {
-        if (!activo || !Array.isArray(data)) return;
-        const nombreSocio = clientes.find((c) => c.id === clienteSeleccionado)?.nombre || 'Socio';
-        const mapeados: Modificacion[] = data.map((d, idx) => ({
-          id: Number(d.id) || idx + 1,
-          clienteId: Number(d.clienteId) || clienteSeleccionado,
-          cliente: nombreSocio,
-          campo: d.campo || 'Condición de pago',
-          anterior: d.anterior || '—',
-          nuevo: d.nuevo || '—',
-          supervisor: d.supervisor || SUPERVISOR_ACTUAL,
-          fecha: d.fecha || fechaActual(),
-          motivo: d.motivo || 'Ajuste contractual autorizado',
-        }));
-        if (mapeados.length > 0) {
-          setHistorial(mapeados);
-        }
+    const nombreSocio =
+      clientes.find((c) => c.id === clienteSeleccionado)?.nombre || 'Socio';
+    obtenerHistorial(clienteSeleccionado, nombreSocio)
+      .then((mapeados) => {
+        if (activo) setHistorial(mapeados);
       })
       .catch((err) => {
         console.warn('No se pudo cargar el historial persistido:', err);
@@ -183,24 +235,16 @@ export default function ModuloClientes({
   }, [clienteSeleccionado, clientes]);
 
   const [edicion, setEdicion] = useState<Edicion>({
+    telefono: '',
+    correo: '',
+    direccion: '',
     ingresos: '',
-    gastos: '',
-    otrasDeudas: '',
-    frecuencia: 'Mensual',
-    fechaPago: '',
-    pagoMensual: '',
-    tasa: '',
+    estado: 'ACTIVE',
     motivo: '',
   });
 
   const cliente = clientes.find(
     (item) => item.id === clienteSeleccionado
-  );
-
-  const prestamo = cliente?.productos.find(
-    (item) =>
-      item.id === prestamoSeleccionado &&
-      item.tipo === 'Préstamo'
   );
 
   const clientesFiltrados = useMemo(
@@ -214,7 +258,7 @@ export default function ModuloClientes({
   );
 
   const capacidadDisponible = (item: Cliente) =>
-    item.ingresos - item.gastos - item.otrasDeudas;
+    item.ingresos - item.gastos;
 
   const deudaTotal = (item: Cliente) =>
     item.productos
@@ -223,7 +267,7 @@ export default function ModuloClientes({
 
   const porcentajeDeuda = (item: Cliente) =>
     item.ingresos > 0
-      ? (item.otrasDeudas / item.ingresos) * 100
+      ? (item.gastos / item.ingresos) * 100
       : 0;
 
   const totalPrestamos = clientes.reduce(
@@ -239,26 +283,22 @@ export default function ModuloClientes({
     (item) => item.estado === 'Atrasado'
   ).length;
 
-  const abrirCliente = (id: number) => {
+  const abrirCliente = (id: string) => {
     setClienteSeleccionado(id);
-    setPrestamoSeleccionado(null);
+    setHistorial([]);
     setMostrarEdicion(false);
     setMostrarHistorial(false);
   };
 
-  const abrirEdicion = (producto: Producto | null) => {
+  const abrirEdicion = () => {
     if (!cliente) return;
 
-    setPrestamoSeleccionado(producto?.id ?? null);
-
     setEdicion({
+      telefono: cliente.telefono,
+      correo: cliente.correo,
+      direccion: cliente.direccion,
       ingresos: String(cliente.ingresos),
-      gastos: String(cliente.gastos),
-      otrasDeudas: String(cliente.otrasDeudas),
-      frecuencia: producto?.frecuencia ?? 'Mensual',
-      fechaPago: producto?.fechaPago ?? '',
-      pagoMensual: String(producto?.pagoMensual ?? ''),
-      tasa: String(producto?.tasa ?? ''),
+      estado: cliente.estadoRaw,
       motivo: '',
     });
 
@@ -275,7 +315,7 @@ export default function ModuloClientes({
     }));
   };
 
-  const guardarCambios = () => {
+  const guardarCambios = async () => {
     if (!cliente) return;
 
     if (!edicion.motivo.trim()) {
@@ -284,177 +324,112 @@ export default function ModuloClientes({
     }
 
     const nuevosIngresos = Number(edicion.ingresos);
-    const nuevosGastos = Number(edicion.gastos);
-    const nuevasDeudas = Number(edicion.otrasDeudas);
-
     if (
       !Number.isFinite(nuevosIngresos) ||
-      !Number.isFinite(nuevosGastos) ||
-      !Number.isFinite(nuevasDeudas) ||
       nuevosIngresos < 0 ||
-      nuevosGastos < 0 ||
-      nuevasDeudas < 0
+      !/^\d+(\.\d{1,2})?$/.test(edicion.ingresos.trim())
     ) {
-      alert('Verifica los ingresos, gastos y deudas.');
+      alert('El ingreso mensual debe ser válido y tener hasta dos decimales.');
       return;
     }
 
-    if (
-      nuevosIngresos === 0 &&
-      (nuevosGastos > 0 || nuevasDeudas > 0)
-    ) {
-      alert('Los ingresos deben ser mayores a cero.');
-      return;
-    }
-
-    const producto = cliente.productos.find(
-      (item) => item.id === prestamoSeleccionado
-    );
-
-    if (prestamoSeleccionado !== null && !producto) {
-      alert('No se encontró el préstamo seleccionado.');
-      return;
-    }
-
-    const cambios: Modificacion[] = [];
-
-    const registrarCambio = (
-      campo: string,
-      anterior: string,
-      nuevo: string
-    ) => {
-      if (anterior !== nuevo) {
-        cambios.push({
-          id: Date.now() + cambios.length,
-          clienteId: cliente.id,
-          cliente: cliente.nombre,
-          campo,
-          anterior,
-          nuevo,
-          supervisor: SUPERVISOR_ACTUAL,
-          fecha: fechaActual(),
-          motivo: edicion.motivo.trim(),
-        });
-      }
-    };
-
-    registrarCambio(
-      'Ingresos mensuales',
-      moneda(cliente.ingresos),
-      moneda(nuevosIngresos)
-    );
-
-    registrarCambio(
-      'Gastos mensuales',
-      moneda(cliente.gastos),
-      moneda(nuevosGastos)
-    );
-
-    registrarCambio(
-      'Otras deudas mensuales',
-      moneda(cliente.otrasDeudas),
-      moneda(nuevasDeudas)
-    );
-
-    if (producto) {
-      const nuevoPago = Number(edicion.pagoMensual);
-      const nuevaTasa = Number(edicion.tasa);
-
-      if (
-        !Number.isFinite(nuevoPago) ||
-        !Number.isFinite(nuevaTasa) ||
-        nuevoPago <= 0 ||
-        nuevaTasa < 0 ||
-        nuevaTasa > 100 ||
-        !edicion.fechaPago
-      ) {
-        alert('Verifica el pago, la tasa y la fecha de pago.');
-        return;
-      }
-
-      registrarCambio(
-        'Frecuencia de pago',
-        producto.frecuencia ?? 'No definida',
-        edicion.frecuencia
-      );
-
-      registrarCambio(
-        'Fecha de pago',
-        producto.fechaPago ?? 'No definida',
-        edicion.fechaPago
-      );
-
-      registrarCambio(
-        'Monto de pago',
-        moneda(producto.pagoMensual ?? 0),
-        moneda(nuevoPago)
-      );
-
-      registrarCambio(
-        'Tasa de interés',
-        `${producto.tasa ?? 0}%`,
-        `${nuevaTasa}%`
-      );
-    }
+    const cambios = [
+      { campo: 'telefono', anterior: cliente.telefono, nuevo: edicion.telefono.trim() },
+      { campo: 'correo', anterior: cliente.correo, nuevo: edicion.correo.trim() },
+      { campo: 'direccion', anterior: cliente.direccion, nuevo: edicion.direccion.trim() },
+      {
+        campo: 'ingresos',
+        anterior: cliente.ingresos.toFixed(2),
+        nuevo: nuevosIngresos.toFixed(2),
+      },
+      { campo: 'estado', anterior: cliente.estadoRaw, nuevo: edicion.estado },
+    ].filter((cambio) => cambio.anterior !== cambio.nuevo);
 
     if (cambios.length === 0) {
       alert('No se detectaron cambios en la información.');
       return;
     }
 
-    setClientes((anteriores) =>
-      anteriores.map((item) => {
-        if (item.id !== cliente.id) return item;
+    setGuardando(true);
+    let guardadas = 0;
+    let errorOperacion: unknown;
 
-        return {
-          ...item,
-          ingresos: nuevosIngresos,
-          gastos: nuevosGastos,
-          otrasDeudas: nuevasDeudas,
-          productos: item.productos.map((p) => {
-            if (!producto || p.id !== producto.id) return p;
+    try {
+      for (const cambio of cambios) {
+        const respuesta = await fetch(
+          getApiUrl(`/api/clientes/${cliente.id}/modificaciones`),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              campo: cambio.campo,
+              anterior: cambio.anterior,
+              nuevo: cambio.nuevo,
+              motivo: edicion.motivo.trim(),
+              supervisorNombre: getSesionActual()?.nombre || 'Supervisor',
+            }),
+          }
+        );
+        const resultado: unknown = await respuesta.json().catch(() => null);
+        if (!respuesta.ok) {
+          const mensaje =
+            resultado &&
+            typeof resultado === 'object' &&
+            'error' in resultado &&
+            typeof resultado.error === 'string'
+              ? resultado.error
+              : 'No fue posible guardar la modificación.';
+          throw new Error(mensaje);
+        }
+        guardadas += 1;
+      }
+    } catch (error) {
+      errorOperacion = error;
+      console.error('Error al guardar modificaciones del cliente:', error);
+    }
 
-            return {
-              ...p,
-              frecuencia: edicion.frecuencia,
-              fechaPago: edicion.fechaPago,
-              pagoMensual: Number(edicion.pagoMensual),
-              tasa: Number(edicion.tasa),
-            };
-          }),
-        };
-      })
-    );
+    let errorRecarga: unknown;
+    try {
+      const clientesActualizados = await obtenerClientes();
+      setClientes(clientesActualizados);
+      const clienteActualizado = clientesActualizados.find(
+        (item) => item.id === cliente.id
+      );
+      if (!clienteActualizado) {
+        throw new Error('El cliente no aparece en la respuesta actualizada.');
+      }
+      setHistorial(
+        await obtenerHistorial(cliente.id, clienteActualizado.nombre)
+      );
+    } catch (error) {
+      errorRecarga = error;
+      console.error('No se pudieron recargar los datos actualizados del cliente:', error);
+    } finally {
+      setGuardando(false);
+    }
 
-    setHistorial((anterior) => [...cambios, ...anterior]);
+    if (errorOperacion || errorRecarga) {
+      const mensajeOperacion =
+        errorOperacion instanceof Error
+          ? errorOperacion.message
+          : 'Ocurrió un error al guardar.';
+      const mensajeRecarga =
+        errorRecarga instanceof Error
+          ? ` Tampoco se pudieron recargar los datos: ${errorRecarga.message}`
+          : '';
+      alert(
+        `Se guardaron ${guardadas} de ${cambios.length} modificaciones. ${mensajeOperacion}${mensajeRecarga}`
+      );
+      return;
+    }
+
     setMostrarEdicion(false);
-
-    // Persistencia inmutable en la base de datos (audit_logs)
-    cambios.forEach((c) => {
-      fetch(`http://localhost:3001/api/clientes/${cliente.id}/modificaciones`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          campo: c.campo,
-          anterior: c.anterior,
-          nuevo: c.nuevo,
-          motivo: c.motivo,
-          supervisorNombre: SUPERVISOR_ACTUAL,
-          supervisorId: '1',
-        }),
-      }).catch((err) => {
-        console.warn('Error al persistir modificación en el backend:', err);
-      });
-    });
-
-    alert(
-      `Se guardaron ${cambios.length} modificación(es) en el historial.`
-    );
+    alert(`Se guardaron ${guardadas} modificación(es) y se actualizó el historial.`);
   };
 
   const volverAlDirectorio = () => {
     setClienteSeleccionado(null);
-    setPrestamoSeleccionado(null);
+    setHistorial([]);
     setMostrarEdicion(false);
     setMostrarHistorial(false);
   };
@@ -672,10 +647,10 @@ export default function ModuloClientes({
 
               <button
                 className="mc-edit-button"
-                onClick={() => abrirEdicion(null)}
+                onClick={abrirEdicion}
               >
                 <Pencil size={16} />
-                Modificar información
+                Editar datos y capacidad
               </button>
             </div>
 
@@ -687,27 +662,27 @@ export default function ModuloClientes({
               </div>
 
               <div className="mc-finance-card">
-                <span>Gastos mensuales</span>
+                <span>Compromisos mensuales de préstamos</span>
                 <strong>{moneda(cliente.gastos)}</strong>
-                <small>Gastos declarados</small>
+                <small>Cuotas pendientes de préstamos activos</small>
               </div>
 
               <div className="mc-finance-card">
-                <span>Otras deudas mensuales</span>
+                <span>Saldo de préstamos activos</span>
                 <strong>{moneda(cliente.otrasDeudas)}</strong>
-                <small>Compromisos registrados</small>
+                <small>Saldo principal pendiente</small>
               </div>
 
               <div className="mc-finance-card highlight">
                 <span>Capacidad disponible</span>
                 <strong>{moneda(capacidadDisponible(cliente))}</strong>
-                <small>Ingresos menos gastos y otras deudas</small>
+                <small>Ingresos menos compromisos mensuales</small>
               </div>
             </div>
 
             <div className="mc-debt-analysis">
               <div>
-                <span>Relación de otras deudas / ingresos</span>
+                <span>Compromisos mensuales / ingresos</span>
                 <strong>{porcentajeDeuda(cliente).toFixed(1)}%</strong>
               </div>
               <div className="mc-progress">
@@ -721,8 +696,7 @@ export default function ModuloClientes({
                 />
               </div>
               <small>
-                Este indicador considera las otras deudas declaradas,
-                no el saldo total de los préstamos.
+                Se calcula con las siguientes cuotas pendientes de cada préstamo activo.
               </small>
             </div>
           </section>
@@ -740,7 +714,10 @@ export default function ModuloClientes({
 
             <div className="mc-products-grid">
               {cliente.productos.map((producto) => (
-                <div className="mc-product-card" key={producto.id}>
+                <div
+                  className="mc-product-card"
+                  key={`${producto.tipo}-${producto.id}`}
+                >
                   <div className="mc-product-heading">
                     <div className="mc-product-icon">
                       {producto.tipo === 'Cuenta bancaria' ? (
@@ -767,7 +744,7 @@ export default function ModuloClientes({
                   {producto.tipo === 'Préstamo' && (
                     <div className="mc-loan-info">
                       <p>
-                        <span>Pago registrado</span>
+                        <span>Próxima cuota pendiente</span>
                         <strong>
                           {moneda(producto.pagoMensual ?? 0)}
                         </strong>
@@ -777,11 +754,7 @@ export default function ModuloClientes({
                         <strong>{producto.tasa}%</strong>
                       </p>
                       <p>
-                        <span>Frecuencia</span>
-                        <strong>{producto.frecuencia}</strong>
-                      </p>
-                      <p>
-                        <span>Próximo pago</span>
+                        <span>Vencimiento de cuota</span>
                         <strong>{producto.fechaPago}</strong>
                       </p>
                       <p>
@@ -789,13 +762,6 @@ export default function ModuloClientes({
                         <strong>{producto.estado}</strong>
                       </p>
 
-                      <button
-                        className="mc-edit-button full"
-                        onClick={() => abrirEdicion(producto)}
-                      >
-                        <Pencil size={15} />
-                        Modificar condiciones
-                      </button>
                     </div>
                   )}
                 </div>
@@ -807,11 +773,9 @@ export default function ModuloClientes({
             <section className="mc-section mc-edit-section">
               <div className="mc-section-heading">
                 <div>
-                  <h2>Modificar información financiera</h2>
+                  <h2>Modificar datos del cliente</h2>
                   <p>
-                    {prestamo
-                      ? `Editando: ${prestamo.nombre}`
-                      : 'Editando ingresos, gastos y deudas declaradas.'}
+                    Actualiza contacto, ingresos o estado. Las deudas se calculan desde los préstamos activos.
                   </p>
                 </div>
 
@@ -826,10 +790,47 @@ export default function ModuloClientes({
 
               <div className="mc-form-grid">
                 <label>
+                  Teléfono
+                  <input
+                    type="tel"
+                    maxLength={25}
+                    value={edicion.telefono}
+                    onChange={(e) =>
+                      actualizarCampo('telefono', e.target.value)
+                    }
+                  />
+                </label>
+
+                <label>
+                  Correo electrónico
+                  <input
+                    type="email"
+                    maxLength={254}
+                    value={edicion.correo}
+                    onChange={(e) =>
+                      actualizarCampo('correo', e.target.value)
+                    }
+                  />
+                </label>
+
+                <label className="mc-full-field">
+                  Dirección
+                  <input
+                    type="text"
+                    maxLength={255}
+                    value={edicion.direccion}
+                    onChange={(e) =>
+                      actualizarCampo('direccion', e.target.value)
+                    }
+                  />
+                </label>
+
+                <label>
                   Ingresos mensuales
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     value={edicion.ingresos}
                     onChange={(e) =>
                       actualizarCampo('ingresos', e.target.value)
@@ -838,83 +839,20 @@ export default function ModuloClientes({
                 </label>
 
                 <label>
-                  Gastos mensuales
-                  <input
-                    type="number"
-                    min="0"
-                    value={edicion.gastos}
+                  Estado del cliente
+                  <select
+                    value={edicion.estado}
                     onChange={(e) =>
-                      actualizarCampo('gastos', e.target.value)
+                      actualizarCampo('estado', e.target.value)
                     }
-                  />
+                  >
+                    <option value="ACTIVE">Activo</option>
+                    <option value="PENDING">En revisión</option>
+                    <option value="BLOCKED">Suspendido</option>
+                    <option value="INACTIVE">Inactivo</option>
+                    <option value="REJECTED">Rechazado</option>
+                  </select>
                 </label>
-
-                <label>
-                  Otras deudas mensuales
-                  <input
-                    type="number"
-                    min="0"
-                    value={edicion.otrasDeudas}
-                    onChange={(e) =>
-                      actualizarCampo('otrasDeudas', e.target.value)
-                    }
-                  />
-                </label>
-
-                {prestamo && (
-                  <>
-                    <label>
-                      Frecuencia de pago
-                      <select
-                        value={edicion.frecuencia}
-                        onChange={(e) =>
-                          actualizarCampo('frecuencia', e.target.value)
-                        }
-                      >
-                        <option value="Semanal">Semanal</option>
-                        <option value="Quincenal">Quincenal</option>
-                        <option value="Mensual">Mensual</option>
-                      </select>
-                    </label>
-
-                    <label>
-                      Fecha de próximo pago
-                      <input
-                        type="date"
-                        value={edicion.fechaPago}
-                        onChange={(e) =>
-                          actualizarCampo('fechaPago', e.target.value)
-                        }
-                      />
-                    </label>
-
-                    <label>
-                      Monto de pago
-                      <input
-                        type="number"
-                        min="0"
-                        value={edicion.pagoMensual}
-                        onChange={(e) =>
-                          actualizarCampo('pagoMensual', e.target.value)
-                        }
-                      />
-                    </label>
-
-                    <label>
-                      Tasa de interés (%)
-                      <input
-                        type="number"
-                        min="0"
-                        max="100"
-                        step="0.01"
-                        value={edicion.tasa}
-                        onChange={(e) =>
-                          actualizarCampo('tasa', e.target.value)
-                        }
-                      />
-                    </label>
-                  </>
-                )}
 
                 <label className="mc-full-field">
                   Motivo de la modificación
@@ -940,9 +878,10 @@ export default function ModuloClientes({
                 <button
                   className="mc-save-button"
                   onClick={guardarCambios}
+                  disabled={guardando}
                 >
                   <Save size={17} />
-                  Guardar modificaciones
+                  {guardando ? 'Guardando…' : 'Guardar modificaciones'}
                 </button>
               </div>
             </section>

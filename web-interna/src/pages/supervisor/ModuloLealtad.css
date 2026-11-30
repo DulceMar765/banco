@@ -184,10 +184,16 @@
 }
 
 .ml-config-item label,
+.ml-config-item > span,
 .ml-form-grid label {
   font-size: 12px;
   color: #52675b;
   font-weight: 700;
+}
+
+.ml-config-valor {
+  color: #244b38;
+  font-size: 18px;
 }
 
 .ml-input-sufijo {

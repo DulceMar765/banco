@@ -11,6 +11,7 @@ import {
   Eye,
   X,
 } from 'lucide-react'
+import { getApiUrl } from '../../services/auth'
 import './ModuloCobranza.css'
 
 type Clasificacion = 'Recuperable' | 'Vencida'
@@ -39,6 +40,7 @@ type Deuda = {
 
 type Movimiento = {
   id: string
+  casoId: string
   cliente: string
   prestamo: string
   decision: Decision
@@ -51,40 +53,82 @@ type Props = {
   onVolver: () => void
 }
 
-const datosIniciales: Deuda[] = []
-
 const moneda = (cantidad: number) =>
   cantidad.toLocaleString('es-MX', {
     style: 'currency',
     currency: 'MXN',
   })
 
-const fechaActual = () => new Date().toLocaleDateString('es-MX')
-
 export default function ModuloCobranza({ onVolver }: Props) {
-  const [deudas, setDeudas] = useState<Deuda[]>(datosIniciales)
+  const [deudas, setDeudas] = useState<Deuda[]>([])
   const [historial, setHistorial] = useState<Movimiento[]>([])
+  const [cargando, setCargando] = useState(true)
+  const [cargandoHistorial, setCargandoHistorial] = useState(false)
+  const [procesando, setProcesando] = useState(false)
+  const [exportando, setExportando] = useState(false)
+  const [error, setError] = useState('')
   const [busqueda, setBusqueda] = useState('')
   const [filtroClasificacion, setFiltroClasificacion] = useState('Todas')
   const [filtroDecision, setFiltroDecision] = useState('Todas')
   const [deudaSeleccionada, setDeudaSeleccionada] = useState<Deuda | null>(null)
 
-  const [clasificacion, setClasificacion] =
-    useState<Clasificacion>('Recuperable')
   const [decision, setDecision] = useState<Decision>('Pendiente')
   const [fechaPlazo, setFechaPlazo] = useState('')
   const [observaciones, setObservaciones] = useState('')
 
   const [pestana, setPestana] = useState<'cartera' | 'historial'>('cartera')
 
+  async function cargarCartera() {
+    try {
+      const response = await fetch(getApiUrl('/api/cobranza'))
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || 'No se pudo cargar la cartera de cobranza.')
+      }
+      if (!Array.isArray(data)) {
+        throw new Error('El servidor devolvió una cartera inválida.')
+      }
+      setDeudas(data)
+      return true
+    } catch (loadError) {
+      setError(
+        loadError instanceof Error
+          ? loadError.message
+          : 'No se pudo cargar la cartera de cobranza.'
+      )
+      return false
+    } finally {
+      setCargando(false)
+    }
+  }
+
+  async function cargarHistorial() {
+    setCargandoHistorial(true)
+    try {
+      const response = await fetch(getApiUrl('/api/cobranza/historial'))
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || 'No se pudo cargar el historial de cobranza.')
+      }
+      if (!Array.isArray(data)) {
+        throw new Error('El servidor devolvió un historial inválido.')
+      }
+      setHistorial(data)
+      return true
+    } catch (loadError) {
+      setError(
+        loadError instanceof Error
+          ? loadError.message
+          : 'No se pudo cargar el historial de cobranza.'
+      )
+      return false
+    } finally {
+      setCargandoHistorial(false)
+    }
+  }
+
   useEffect(() => {
-    fetch('http://localhost:3001/api/cobranza')
-      .then(async (response) => {
-        if (!response.ok) throw new Error('No se pudo cargar la cartera de cobranza.')
-        return response.json() as Promise<Deuda[]>
-      })
-      .then(setDeudas)
-      .catch((error: Error) => window.alert(error.message))
+    void Promise.all([cargarCartera(), cargarHistorial()])
   }, [])
 
   const deudasFiltradas = useMemo(() => {
@@ -128,7 +172,6 @@ export default function ModuloCobranza({ onVolver }: Props) {
 
   function abrirGestion(deuda: Deuda) {
     setDeudaSeleccionada(deuda)
-    setClasificacion(deuda.clasificacion)
     setDecision(deuda.decision)
     setFechaPlazo(deuda.fechaPlazo)
     setObservaciones(deuda.observaciones)
@@ -136,6 +179,7 @@ export default function ModuloCobranza({ onVolver }: Props) {
 
   async function guardarDecision(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    setError('')
 
     if (!deudaSeleccionada) return
 
@@ -143,112 +187,102 @@ export default function ModuloCobranza({ onVolver }: Props) {
       return
     }
 
-    const esSusceptible =
-      decision === 'Venta autorizada'
-        ? true
-        : decision === 'No autorizada'
-          ? false
-          : deudaSeleccionada.susceptibleVenta
+    setProcesando(true)
+    try {
+      const response = await fetch(
+        getApiUrl(`/api/cobranza/${deudaSeleccionada.id}/decision`),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            decision,
+            fechaPlazo: decision === 'Plazo concedido' ? fechaPlazo : undefined,
+            motivo: observaciones,
+          }),
+        }
+      )
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || 'No se pudo registrar la decisión.')
+      }
 
-    const response = await fetch(`http://localhost:3001/api/cobranza/${deudaSeleccionada.id}/decision`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        decision,
-        fechaPlazo: decision === 'Plazo concedido' ? fechaPlazo : undefined,
-        motivo: observaciones,
-      }),
-    })
-    if (!response.ok) {
-      window.alert('No se pudo registrar la decisión.')
-      return
+      setDeudaSeleccionada(null)
+      await Promise.all([cargarCartera(), cargarHistorial()])
+    } catch (saveError) {
+      setError(
+        saveError instanceof Error
+          ? saveError.message
+          : 'No se pudo registrar la decisión.'
+      )
+    } finally {
+      setProcesando(false)
     }
-
-    setDeudas((actuales) => actuales.map((deuda) => deuda.id === deudaSeleccionada.id ? {
-      ...deuda,
-      clasificacion,
-      decision,
-      susceptibleVenta: esSusceptible,
-      fechaPlazo: decision === 'Plazo concedido' ? fechaPlazo : '',
-      observaciones,
-    } : deuda))
-
-    setHistorial((actuales) => [
-      {
-        id: String(Date.now()),
-        cliente: deudaSeleccionada.cliente,
-        prestamo: deudaSeleccionada.prestamo,
-        decision,
-        fecha: fechaActual(),
-        responsable: 'Supervisor',
-        motivo: observaciones || 'Sin observaciones',
-      },
-      ...actuales,
-    ])
-
-    setDeudaSeleccionada(null)
   }
 
-  function exportarReporte() {
-    const carteraVencida = deudas.filter(
-      (deuda) => deuda.clasificacion === 'Vencida'
-    )
+  async function exportarReporte() {
+    setError('')
+    setExportando(true)
+    try {
+      const response = await fetch(getApiUrl('/api/cobranza/exportar'))
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || 'No se pudo generar la exportación mensual.')
+      }
+      if (!Array.isArray(data.registros)) {
+        throw new Error('El servidor devolvió un archivo de cobranza inválido.')
+      }
 
-    const encabezados = [
-      'Cliente',
-      'RFC',
-      'Número de préstamo',
-      'Saldo pendiente',
-      'Fecha de vencimiento',
-      'Último pago',
-      'Días hábiles de atraso',
-      'Clasificación',
-      'Susceptible de venta',
-      'Decisión',
-      'Observaciones',
-    ]
-
-    const filas = carteraVencida.map((deuda) => [
-      deuda.cliente,
-      deuda.rfc,
-      deuda.prestamo,
-      deuda.saldo,
-      deuda.fechaVencimiento,
-      deuda.ultimoPago,
-      deuda.diasHabilesAtraso,
-      deuda.clasificacion,
-      deuda.susceptibleVenta === null
-        ? 'Pendiente'
-        : deuda.susceptibleVenta
-          ? 'Sí'
-          : 'No',
-      deuda.decision,
-      deuda.observaciones,
-    ])
-
-    const escapar = (valor: string | number) =>
-      `"${String(valor).replace(/"/g, '""')}"`
-
-    const contenido = [
-      encabezados,
-      ...filas,
-    ]
-      .map((fila) => fila.map(escapar).join(','))
-      .join('\r\n')
-
-    const archivo = new Blob(
-      ['\uFEFF' + contenido],
-      { type: 'text/csv;charset=utf-8;' }
-    )
-
-    const url = URL.createObjectURL(archivo)
-    const enlace = document.createElement('a')
-
-    enlace.href = url
-    enlace.download = 'reporte_cartera_vencida.csv'
-    enlace.click()
-
-    URL.revokeObjectURL(url)
+      const encabezados = [
+        'Periodo',
+        'Folio',
+        'Titular',
+        'RFC',
+        'Días de mora hábiles',
+        'Capital vencido',
+        'Calificación',
+        'Estatus de cesión',
+      ]
+      const filas = data.registros.map((registro: {
+        folio: string
+        titular: string
+        rfc: string | null
+        diasMoraHabiles: number
+        capitalVencido: string | number
+        calificacion: string
+        estatusCesion: string
+      }) => [
+        data.periodo,
+        registro.folio,
+        registro.titular,
+        registro.rfc || '',
+        registro.diasMoraHabiles,
+        registro.capitalVencido,
+        registro.calificacion,
+        registro.estatusCesion,
+      ])
+      const escapar = (valor: string | number) =>
+        `"${String(valor).replace(/"/g, '""')}"`
+      const contenido = [encabezados, ...filas]
+        .map((fila) => fila.map(escapar).join(','))
+        .join('\r\n')
+      const archivo = new Blob(['\uFEFF' + contenido], {
+        type: 'text/csv;charset=utf-8;',
+      })
+      const url = URL.createObjectURL(archivo)
+      const enlace = document.createElement('a')
+      enlace.href = url
+      enlace.download = `reporte_cobranza_${data.periodo || 'mensual'}.csv`
+      enlace.click()
+      URL.revokeObjectURL(url)
+    } catch (exportError) {
+      setError(
+        exportError instanceof Error
+          ? exportError.message
+          : 'No se pudo generar la exportación mensual.'
+      )
+    } finally {
+      setExportando(false)
+    }
   }
 
   function cerrarGestion() {
@@ -282,11 +316,14 @@ export default function ModuloCobranza({ onVolver }: Props) {
           type="button"
           className="mc-btn mc-btn--excel"
           onClick={exportarReporte}
+          disabled={exportando}
         >
           <FileSpreadsheet size={18} />
-          Exportar cartera vencida
+          {exportando ? 'Preparando exportación...' : 'Exportar cartera vencida'}
         </button>
       </header>
+
+      {error && <div className="mc-error" role="alert">{error}</div>}
 
       <section className="mc-resumen">
         <article className="mc-resumen__tarjeta">
@@ -349,7 +386,10 @@ export default function ModuloCobranza({ onVolver }: Props) {
         <button
           type="button"
           className={pestana === 'historial' ? 'activa' : ''}
-          onClick={() => setPestana('historial')}
+          onClick={() => {
+            setPestana('historial')
+            void cargarHistorial()
+          }}
         >
           Historial de decisiones
         </button>
@@ -474,11 +514,16 @@ export default function ModuloCobranza({ onVolver }: Props) {
                   </tr>
                 ))}
 
-                {deudasFiltradas.length === 0 && (
+                {!cargando && deudasFiltradas.length === 0 && (
                   <tr>
                     <td colSpan={8} className="mc-vacio">
                       No se encontraron deudas con esos filtros.
                     </td>
+                  </tr>
+                )}
+                {cargando && (
+                  <tr>
+                    <td colSpan={8} className="mc-vacio">Cargando cartera...</td>
                   </tr>
                 )}
               </tbody>
@@ -486,9 +531,8 @@ export default function ModuloCobranza({ onVolver }: Props) {
           </div>
 
           <p className="mc-nota">
-            Los días hábiles mostrados son datos de demostración.
-            La clasificación definitiva debe aplicar el calendario
-            laboral y los plazos configurados por la institución.
+            El atraso y la clasificación de cartera provienen de los casos
+            registrados en MySQL y su calendario de días hábiles.
           </p>
         </section>
       ) : (
@@ -500,12 +544,17 @@ export default function ModuloCobranza({ onVolver }: Props) {
             </div>
           </div>
 
-          {historial.length === 0 ? (
+          {cargandoHistorial ? (
+            <div className="mc-vacio mc-vacio--historial">
+              <CalendarDays size={32} />
+              <strong>Cargando historial...</strong>
+            </div>
+          ) : historial.length === 0 ? (
             <div className="mc-vacio mc-vacio--historial">
               <CalendarDays size={32} />
               <strong>Aún no hay decisiones registradas</strong>
               <span>
-                Las decisiones que guardes desde la cartera aparecerán aquí.
+                Las decisiones registradas en auditoría aparecerán aquí.
               </span>
             </div>
           ) : (
@@ -514,6 +563,7 @@ export default function ModuloCobranza({ onVolver }: Props) {
                 <thead>
                   <tr>
                     <th>Fecha</th>
+                    <th>Caso</th>
                     <th>Cliente</th>
                     <th>Préstamo</th>
                     <th>Decisión</th>
@@ -525,6 +575,7 @@ export default function ModuloCobranza({ onVolver }: Props) {
                   {historial.map((movimiento) => (
                     <tr key={movimiento.id}>
                       <td>{movimiento.fecha}</td>
+                      <td>{movimiento.casoId}</td>
                       <td>{movimiento.cliente}</td>
                       <td>{movimiento.prestamo}</td>
                       <td>{movimiento.decision}</td>
@@ -594,17 +645,8 @@ export default function ModuloCobranza({ onVolver }: Props) {
 
             <form className="mc-formulario" onSubmit={guardarDecision}>
               <div className="mc-campo">
-                <label htmlFor="clasificacion">Clasificación de cartera</label>
-                <select
-                  id="clasificacion"
-                  value={clasificacion}
-                  onChange={(event) =>
-                    setClasificacion(event.target.value as Clasificacion)
-                  }
-                >
-                  <option value="Recuperable">Recuperable</option>
-                  <option value="Vencida">Vencida</option>
-                </select>
+                <label>Clasificación de cartera</label>
+                <span>{deudaSeleccionada.clasificacion}</span>
               </div>
 
               <div className="mc-campo">
@@ -646,6 +688,7 @@ export default function ModuloCobranza({ onVolver }: Props) {
                   placeholder="Describe el motivo de la decisión..."
                   value={observaciones}
                   onChange={(event) => setObservaciones(event.target.value)}
+                  required
                 />
               </div>
 
@@ -654,6 +697,7 @@ export default function ModuloCobranza({ onVolver }: Props) {
                   type="button"
                   className="mc-btn mc-btn--cancelar"
                   onClick={cerrarGestion}
+                  disabled={procesando}
                 >
                   Cancelar
                 </button>
@@ -661,8 +705,9 @@ export default function ModuloCobranza({ onVolver }: Props) {
                 <button
                   type="submit"
                   className="mc-btn mc-btn--guardar"
+                  disabled={procesando || decision === 'Pendiente'}
                 >
-                  Guardar decisión
+                  {procesando ? 'Guardando...' : 'Guardar decisión'}
                 </button>
               </div>
             </form>

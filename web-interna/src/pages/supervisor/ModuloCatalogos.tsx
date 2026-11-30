@@ -1,5 +1,6 @@
 
 import { useMemo, useState, useEffect } from 'react'
+import { getApiUrl } from '../../services/auth'
 import {
   ArrowLeft,
   BookOpen,
@@ -11,31 +12,27 @@ import {
   Plus,
   Search,
   Send,
-  Trash2,
   X,
 } from 'lucide-react'
 import './ModuloCatalogos.css'
 
-type EstadoCatalogo = 'Publicado' | 'En preparación' | 'Inactivo'
+type EstadoCatalogo = 'Publicado' | 'Inactivo'
 
 type Promocion = {
-  id: number
+  id: string
   nombre: string
   descripcion: string
   beneficio: string
   vigencia: string
-  seleccionada: boolean
 }
 
 type Catalogo = {
-  id: number
+  id: string
   nombre: string
   descripcion: string
-  temporada: string
   inicio: string
   fin: string
   estado: EstadoCatalogo
-  portada: string
   promociones: Promocion[]
 }
 
@@ -43,106 +40,91 @@ type ModuloCatalogosProps = {
   onVolver?: () => void
 }
 
-const promocionesIniciales: Promocion[] = [
-  {
-    id: 1,
-    nombre: 'Tasa preferencial',
-    descripcion: 'Tasa especial para clientes elegibles.',
-    beneficio: '12 % de interés',
-    vigencia: 'Hasta el 31/12/2026',
-    seleccionada: false,
-  },
-  {
-    id: 2,
-    nombre: 'Puntos dobles',
-    descripcion: 'Obtén puntos adicionales por tus pagos puntuales.',
-    beneficio: 'Doble acumulación de puntos',
-    vigencia: 'Hasta el 30/11/2026',
-    seleccionada: false,
-  },
-  {
-    id: 3,
-    nombre: 'Beneficio por renovación',
-    descripcion: 'Beneficio para clientes que renuevan su préstamo.',
-    beneficio: 'Descuento en tasa',
-    vigencia: 'Hasta el 31/12/2026',
-    seleccionada: false,
-  },
-  {
-    id: 4,
-    nombre: 'Ahorro constante',
-    descripcion: 'Incentivo para clientes con ahorro mensual.',
-    beneficio: 'Puntos adicionales',
-    vigencia: 'Vigencia permanente',
-    seleccionada: false,
-  },
-  {
-    id: 5,
-    nombre: 'Cliente frecuente',
-    descripcion: 'Reconocimiento por permanencia y buen historial.',
-    beneficio: 'Beneficios de lealtad',
-    vigencia: 'Hasta el 31/12/2026',
-    seleccionada: false,
-  },
-]
-
-const catalogosIniciales: Catalogo[] = []
-
 const estadoClase = (estado: EstadoCatalogo) => {
   if (estado === 'Publicado') return 'mcatalogo-estado publicado'
-  if (estado === 'Inactivo') return 'mcatalogo-estado inactivo'
-  return 'mcatalogo-estado preparacion'
+  return 'mcatalogo-estado inactivo'
 }
 
 export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
-  const [catalogos, setCatalogos] = useState<Catalogo[]>(catalogosIniciales)
-  const promociones = promocionesIniciales
-
-  useEffect(() => {
-    let activo = true
-    fetch('http://localhost:3001/api/catalogos/temporadas')
-      .then((res) => (res.ok ? res.json() : []))
-      .then((data: any[]) => {
-        if (!activo || !Array.isArray(data)) return
-        const mapeados: Catalogo[] = data.map((d, idx) => ({
-          id: Number(d.id) || idx + 1,
-          nombre: d.nombre || 'Catálogo de Temporada',
-          descripcion: d.descripcion || 'Beneficios para socios',
-          temporada: d.temporada || 'General',
-          inicio: d.inicio || '2026-11-01',
-          fin: d.fin || '2026-12-31',
-          estado: (d.estado as EstadoCatalogo) || 'Publicado',
-          portada: 'navidad',
-          promociones: promocionesIniciales.slice(0, 2),
-        }))
-        setCatalogos(mapeados)
-      })
-      .catch((err) => {
-        console.warn('Backend desconectado para catalogos:', err)
-      })
-
-    return () => {
-      activo = false
-    }
-  }, [])
+  const [catalogos, setCatalogos] = useState<Catalogo[]>([])
+  const [cargando, setCargando] = useState(true)
+  const [disponibilidadHabilitada, setDisponibilidadHabilitada] = useState(true)
+  const [errorCarga, setErrorCarga] = useState('')
   const [busqueda, setBusqueda] = useState('')
   const [filtroEstado, setFiltroEstado] = useState('Todos')
-  const [catalogoSeleccionado, setCatalogoSeleccionado] = useState<number | null>(null)
+  const [catalogoSeleccionado, setCatalogoSeleccionado] = useState<string | null>(null)
   const [modalAbierto, setModalAbierto] = useState(false)
   const [modalDetalle, setModalDetalle] = useState(false)
-  const [editando, setEditando] = useState<number | null>(null)
+  const [editando, setEditando] = useState<string | null>(null)
 
   const [nombre, setNombre] = useState('')
-  const [descripcion, setDescripcion] = useState('')
-  const [temporada, setTemporada] = useState('Navidad')
   const [inicio, setInicio] = useState('')
   const [fin, setFin] = useState('')
-  const [portada, setPortada] = useState('navidad')
-  const [promocionesSeleccionadas, setPromocionesSeleccionadas] = useState<number[]>([])
+  const [procesando, setProcesando] = useState(false)
+
+  const cargarCatalogos = async (signal?: AbortSignal) => {
+    try {
+      const respuesta = await fetch(
+        getApiUrl('/api/catalogos/temporadas'),
+        { signal }
+      )
+      if (respuesta.status === 403) {
+        setDisponibilidadHabilitada(false)
+        setCatalogos([])
+        return
+      }
+
+      const data = await respuesta.json().catch(() => null)
+      if (!respuesta.ok) {
+        throw new Error(
+          data?.error || 'No se pudieron cargar las temporadas.'
+        )
+      }
+      if (!Array.isArray(data)) {
+        throw new Error('El servidor devolvió un listado de temporadas inválido.')
+      }
+
+      setDisponibilidadHabilitada(true)
+      setCatalogos(
+        data.map((item: any) => ({
+          id: String(item.id),
+          nombre: String(item.nombre ?? ''),
+          descripcion: String(item.descripcion ?? ''),
+          inicio: String(item.inicio ?? ''),
+          fin: String(item.fin ?? ''),
+          estado: item.estado === 'Publicado' ? 'Publicado' : 'Inactivo',
+          promociones: Array.isArray(item.promociones)
+            ? item.promociones.map((promo: any) => ({
+                id: String(promo.id),
+                nombre: String(promo.nombre ?? ''),
+                descripcion: String(promo.descripcion ?? ''),
+                beneficio: String(promo.beneficio ?? ''),
+                vigencia: String(promo.vigencia ?? ''),
+              }))
+            : [],
+        }))
+      )
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return
+      setErrorCarga(
+        error instanceof Error
+          ? error.message
+          : 'No se pudieron cargar las temporadas.'
+      )
+    } finally {
+      if (!signal?.aborted) setCargando(false)
+    }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void cargarCatalogos(controller.signal)
+    return () => controller.abort()
+  }, [])
 
   const catalogosFiltrados = useMemo(() => {
     return catalogos.filter((catalogo) => {
-      const coincideBusqueda = `${catalogo.nombre} ${catalogo.temporada}`
+      const coincideBusqueda = catalogo.nombre
         .toLowerCase()
         .includes(busqueda.toLowerCase())
 
@@ -157,12 +139,8 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
 
   const limpiarFormulario = () => {
     setNombre('')
-    setDescripcion('')
-    setTemporada('Navidad')
     setInicio('')
     setFin('')
-    setPortada('navidad')
-    setPromocionesSeleccionadas([])
     setEditando(null)
   }
 
@@ -174,111 +152,102 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
   const abrirEdicion = (catalogo: Catalogo) => {
     setEditando(catalogo.id)
     setNombre(catalogo.nombre)
-    setDescripcion(catalogo.descripcion)
-    setTemporada(catalogo.temporada)
     setInicio(catalogo.inicio)
     setFin(catalogo.fin)
-    setPortada(catalogo.portada)
-    setPromocionesSeleccionadas(catalogo.promociones.map((p) => p.id))
     setModalAbierto(true)
   }
 
-  const alternarPromocion = (id: number) => {
-    setPromocionesSeleccionadas((actuales) =>
-      actuales.includes(id)
-        ? actuales.filter((item) => item !== id)
-        : [...actuales, id]
-    )
-  }
-
-  const guardarCatalogo = (e: React.FormEvent<HTMLFormElement>) => {
+  const guardarCatalogo = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    setErrorCarga('')
 
-    if (fin < inicio) {
+    if (!nombre.trim() || !inicio || !fin || fin < inicio) {
       alert('La fecha de finalización no puede ser anterior a la fecha de inicio.')
       return
     }
 
-    const seleccionadas = promociones.filter((promo) =>
-      promocionesSeleccionadas.includes(promo.id)
-    )
+    const catalogoActual = catalogos.find((item) => item.id === editando)
+    const body = {
+      nombre: nombre.trim(),
+      inicio,
+      fin,
+      activa: catalogoActual?.estado === 'Publicado',
+    }
 
-    if (editando !== null) {
-      setCatalogos((actuales) =>
-        actuales.map((catalogo) =>
-          catalogo.id === editando
-            ? {
-                ...catalogo,
-                nombre,
-                descripcion,
-                temporada,
-                inicio,
-                fin,
-                portada,
-                promociones: seleccionadas,
-              }
-            : catalogo
-        )
+    setProcesando(true)
+    try {
+      const respuesta = await fetch(
+        getApiUrl(
+          editando
+            ? `/api/catalogos/temporadas/${editando}`
+            : '/api/catalogos/temporadas'
+        ),
+        {
+          method: editando ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }
       )
-    } else {
-      const nuevo: Catalogo = {
-        id: Date.now(),
-        nombre,
-        descripcion,
-        temporada,
-        inicio,
-        fin,
-        estado: 'En preparación',
-        portada,
-        promociones: seleccionadas,
+      const data = await respuesta.json().catch(() => ({}))
+      if (!respuesta.ok) {
+        throw new Error(data.error || 'No se pudo guardar la temporada.')
       }
 
-      setCatalogos((actuales) => [nuevo, ...actuales])
-    }
-
-    setModalAbierto(false)
-    limpiarFormulario()
-  }
-
-  const cambiarEstado = (id: number, estado: EstadoCatalogo) => {
-    setCatalogos((actuales) =>
-      actuales.map((catalogo) =>
-        catalogo.id === id ? { ...catalogo, estado } : catalogo
+      await cargarCatalogos()
+      setModalAbierto(false)
+      limpiarFormulario()
+    } catch (error) {
+      setErrorCarga(
+        error instanceof Error ? error.message : 'No se pudo guardar la temporada.'
       )
-    )
-  }
-
-  const eliminarCatalogo = (id: number) => {
-    const confirmar = window.confirm(
-      '¿Seguro que deseas eliminar este catálogo?'
-    )
-
-    if (!confirmar) return
-
-    setCatalogos((actuales) => actuales.filter((item) => item.id !== id))
-
-    if (catalogoSeleccionado === id) {
-      setCatalogoSeleccionado(null)
-      setModalDetalle(false)
+    } finally {
+      setProcesando(false)
     }
   }
 
-  const totalPromociones = catalogos.reduce(
-    (total, catalogo) => total + catalogo.promociones.length,
-    0
-  )
+  const cambiarEstado = async (catalogo: Catalogo, estado: EstadoCatalogo) => {
+    setErrorCarga('')
+    setProcesando(true)
+    try {
+      const respuesta = await fetch(
+        getApiUrl(`/api/catalogos/temporadas/${catalogo.id}`),
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            nombre: catalogo.nombre,
+            inicio: catalogo.inicio,
+            fin: catalogo.fin,
+            activa: estado === 'Publicado',
+          }),
+        }
+      )
+      const data = await respuesta.json().catch(() => ({}))
+      if (!respuesta.ok) {
+        throw new Error(data.error || 'No se pudo actualizar la temporada.')
+      }
+      await cargarCatalogos()
+    } catch (error) {
+      setErrorCarga(
+        error instanceof Error ? error.message : 'No se pudo actualizar la temporada.'
+      )
+    } finally {
+      setProcesando(false)
+    }
+  }
+
+  const totalPromociones = new Set(
+    catalogos.flatMap((catalogo) =>
+      catalogo.promociones.map((promocion) => promocion.id)
+    )
+  ).size
 
   const publicados = catalogos.filter(
     (catalogo) => catalogo.estado === 'Publicado'
   ).length
 
   const prepararPublicacion = (catalogo: Catalogo) => {
-    if (catalogo.promociones.length === 0) {
-      alert('Agrega al menos una promoción antes de publicar el catálogo.')
-      return
-    }
-
-    cambiarEstado(catalogo.id, 'Publicado')
+    void cambiarEstado(catalogo, 'Publicado')
   }
 
   const abrirDetalle = (catalogo: Catalogo) => {
@@ -287,15 +256,12 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
   }
 
   const imagenTemporada = (tipo: string) => {
-    const imagenes: Record<string, string> = {
-      navidad: 'navidad',
-      escuela: 'escuela',
-      verano: 'verano',
-      primavera: 'primavera',
-      general: 'general',
-    }
-
-    return imagenes[tipo] || 'general'
+    const texto = tipo.toLowerCase()
+    if (texto.includes('navidad')) return 'navidad'
+    if (texto.includes('escuela')) return 'escuela'
+    if (texto.includes('verano')) return 'verano'
+    if (texto.includes('primavera')) return 'primavera'
+    return 'general'
   }
 
   return (
@@ -313,8 +279,8 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
 
           <div>
             <span className="mcatalogo-etiqueta">GESTIÓN COMERCIAL</span>
-            <h1>Catálogos</h1>
-            <p>Organiza las promociones en campañas y temporadas.</p>
+            <h1>Temporadas y catálogos</h1>
+            <p>Consulta promociones reales asociadas por fechas de vigencia.</p>
           </div>
         </div>
 
@@ -322,17 +288,35 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
           type="button"
           className="mcatalogo-nuevo"
           onClick={abrirNuevo}
+          disabled={!disponibilidadHabilitada || procesando}
         >
           <Plus size={18} />
-          Crear catálogo
+          Crear temporada
         </button>
       </header>
+
+      {errorCarga && (
+        <div className="mcatalogo-vacio" role="alert">
+          {errorCarga}
+        </div>
+      )}
+
+      {!disponibilidadHabilitada && (
+        <div className="mcatalogo-vacio" role="status">
+          <BookOpen size={35} />
+          <strong>Catálogos de Supervisor deshabilitados</strong>
+          <span>
+            Administración deshabilitó esta área. No se muestran ni se
+            modifican temporadas hasta que vuelva a habilitarla.
+          </span>
+        </div>
+      )}
 
       <section className="mcatalogo-indicadores">
         <article>
           <span className="mcatalogo-indicador-icono"><BookOpen size={21} /></span>
           <div>
-            <small>Catálogos registrados</small>
+            <small>Temporadas registradas</small>
             <strong>{catalogos.length}</strong>
           </div>
         </article>
@@ -340,7 +324,7 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
         <article>
           <span className="mcatalogo-indicador-icono verde"><Send size={21} /></span>
           <div>
-            <small>Catálogos publicados</small>
+            <small>Temporadas publicadas</small>
             <strong>{publicados}</strong>
           </div>
         </article>
@@ -348,7 +332,7 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
         <article>
           <span className="mcatalogo-indicador-icono morado"><Megaphone size={21} /></span>
           <div>
-            <small>Promociones organizadas</small>
+            <small>Promociones reales en temporada</small>
             <strong>{totalPromociones}</strong>
           </div>
         </article>
@@ -360,7 +344,7 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
           <input
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
-            placeholder="Buscar catálogo o temporada..."
+            placeholder="Buscar temporada..."
           />
         </label>
 
@@ -372,30 +356,29 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
         >
           <option value="Todos">Todos los estados</option>
           <option value="Publicado">Publicados</option>
-          <option value="En preparación">En preparación</option>
           <option value="Inactivo">Inactivos</option>
         </select>
       </section>
 
       <div className="mcatalogo-subtitulo">
         <div>
-          <h2>Catálogos de temporada</h2>
-          <p>Administra las campañas y sus promociones.</p>
+          <h2>Temporadas registradas</h2>
+          <p>Las promociones se consultan desde sus registros reales y vigencias.</p>
         </div>
-        <span>{catalogosFiltrados.length} catálogos</span>
+        <span>{catalogosFiltrados.length} temporadas</span>
       </div>
 
       <section className="mcatalogo-grid">
         {catalogosFiltrados.map((catalogo) => (
           <article className="mcatalogo-tarjeta" key={catalogo.id}>
-            <div className={`mcatalogo-portada ${imagenTemporada(catalogo.portada)}`}>
+            <div className={`mcatalogo-portada ${imagenTemporada(catalogo.nombre)}`}>
               <div className="mcatalogo-portada__icono">
-                {catalogo.portada === 'navidad' ? '✦' :
-                  catalogo.portada === 'escuela' ? '✎' :
-                    catalogo.portada === 'verano' ? '☀' :
-                      catalogo.portada === 'primavera' ? '❀' : '◆'}
+                {imagenTemporada(catalogo.nombre) === 'navidad' ? '✦' :
+                  imagenTemporada(catalogo.nombre) === 'escuela' ? '✎' :
+                    imagenTemporada(catalogo.nombre) === 'verano' ? '☀' :
+                      imagenTemporada(catalogo.nombre) === 'primavera' ? '❀' : '◆'}
               </div>
-              <span>{catalogo.temporada}</span>
+              <span>Temporada</span>
               <strong>{catalogo.nombre}</strong>
             </div>
 
@@ -422,6 +405,7 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
                   type="button"
                   className="mcatalogo-accion secundaria"
                   onClick={() => abrirDetalle(catalogo)}
+                  disabled={procesando}
                 >
                   <Eye size={15} />
                   Ver
@@ -431,6 +415,7 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
                   type="button"
                   className="mcatalogo-accion secundaria"
                   onClick={() => abrirEdicion(catalogo)}
+                  disabled={procesando || !disponibilidadHabilitada}
                 >
                   <Pencil size={15} />
                   Editar
@@ -441,6 +426,7 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
                     type="button"
                     className="mcatalogo-accion publicar"
                     onClick={() => prepararPublicacion(catalogo)}
+                    disabled={procesando || !disponibilidadHabilitada}
                   >
                     <Send size={15} />
                     Publicar
@@ -451,31 +437,28 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
                   <button
                     type="button"
                     className="mcatalogo-accion secundaria"
-                    onClick={() => cambiarEstado(catalogo.id, 'Inactivo')}
+                    onClick={() => void cambiarEstado(catalogo, 'Inactivo')}
+                    disabled={procesando || !disponibilidadHabilitada}
                   >
                     <X size={15} />
                     Desactivar
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  className="mcatalogo-eliminar"
-                  onClick={() => eliminarCatalogo(catalogo.id)}
-                  aria-label={`Eliminar ${catalogo.nombre}`}
-                >
-                  <Trash2 size={16} />
-                </button>
               </div>
             </div>
           </article>
         ))}
 
-        {catalogosFiltrados.length === 0 && (
+        {!cargando && disponibilidadHabilitada && catalogosFiltrados.length === 0 && (
           <div className="mcatalogo-vacio">
             <BookOpen size={35} />
-            <strong>No hay catálogos para mostrar</strong>
-            <span>Prueba con otro filtro o crea un catálogo nuevo.</span>
+            <strong>No hay temporadas para mostrar</strong>
+            <span>
+              {catalogos.length === 0
+                ? 'Aún no existen temporadas registradas en el sistema.'
+                : 'Prueba con otro filtro.'}
+            </span>
           </div>
         )}
       </section>
@@ -489,7 +472,7 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
             <header className="mcatalogo-modal__cabecera">
               <div>
                 <span>ADMINISTRACIÓN</span>
-                <h2>{editando !== null ? 'Editar catálogo' : 'Crear catálogo'}</h2>
+                <h2>{editando !== null ? 'Editar temporada' : 'Crear temporada'}</h2>
               </div>
               <button type="button" onClick={() => setModalAbierto(false)} aria-label="Cerrar">
                 <X size={20} />
@@ -498,51 +481,15 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
 
             <form onSubmit={guardarCatalogo}>
               <label className="mcatalogo-campo">
-                Nombre del catálogo
+                Nombre de la temporada
                 <input
                   required
+                  maxLength={120}
                   value={nombre}
                   onChange={(e) => setNombre(e.target.value)}
-                  placeholder="Ej. Promociones de Navidad 2026"
+                  placeholder="Ej. Temporada de Navidad 2026"
                 />
               </label>
-
-              <label className="mcatalogo-campo">
-                Descripción
-                <textarea
-                  required
-                  rows={3}
-                  value={descripcion}
-                  onChange={(e) => setDescripcion(e.target.value)}
-                  placeholder="Describe el objetivo del catálogo..."
-                />
-              </label>
-
-              <div className="mcatalogo-campos-dobles">
-                <label className="mcatalogo-campo">
-                  Temporada
-                  <select value={temporada} onChange={(e) => setTemporada(e.target.value)}>
-                    <option>Navidad</option>
-                    <option>Primavera</option>
-                    <option>Verano</option>
-                    <option>Regreso a clases</option>
-                    <option>Fin de año</option>
-                    <option>Buen Fin</option>
-                    <option>Otra temporada</option>
-                  </select>
-                </label>
-
-                <label className="mcatalogo-campo">
-                  Diseño de portada
-                  <select value={portada} onChange={(e) => setPortada(e.target.value)}>
-                    <option value="navidad">Navidad</option>
-                    <option value="primavera">Primavera</option>
-                    <option value="verano">Verano</option>
-                    <option value="escuela">Regreso a clases</option>
-                    <option value="general">General</option>
-                  </select>
-                </label>
-              </div>
 
               <div className="mcatalogo-campos-dobles">
                 <label className="mcatalogo-campo">
@@ -568,34 +515,11 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
               </div>
 
               <div className="mcatalogo-seleccion">
-                <div className="mcatalogo-seleccion__titulo">
-                  <div>
-                    <strong>Promociones disponibles</strong>
-                    <small>Selecciona las promociones que formarán parte del catálogo.</small>
-                  </div>
-                  <span>{promocionesSeleccionadas.length} seleccionadas</span>
-                </div>
-
-                {promociones.map((promo) => {
-                  const seleccionada = promocionesSeleccionadas.includes(promo.id)
-
-                  return (
-                    <button
-                      type="button"
-                      key={promo.id}
-                      className={`mcatalogo-promo-opcion ${seleccionada ? 'seleccionada' : ''}`}
-                      onClick={() => alternarPromocion(promo.id)}
-                    >
-                      <span className="mcatalogo-checkbox">
-                        {seleccionada && <Check size={14} />}
-                      </span>
-                      <span className="mcatalogo-promo-opcion__texto">
-                        <strong>{promo.nombre}</strong>
-                        <small>{promo.beneficio} · {promo.vigencia}</small>
-                      </span>
-                    </button>
-                  )
-                })}
+                <strong>Promociones incluidas por vigencia</strong>
+                <small>
+                  Solo se mostrarán promociones reales registradas en el
+                  sistema cuyas fechas coincidan con esta temporada.
+                </small>
               </div>
 
               <footer className="mcatalogo-modal__acciones">
@@ -609,9 +533,17 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
                 >
                   Cancelar
                 </button>
-                <button type="submit" className="mcatalogo-guardar">
+                <button
+                  type="submit"
+                  className="mcatalogo-guardar"
+                  disabled={procesando || !disponibilidadHabilitada}
+                >
                   <Check size={17} />
-                  {editando !== null ? 'Guardar cambios' : 'Crear catálogo'}
+                  {procesando
+                    ? 'Guardando...'
+                    : editando !== null
+                      ? 'Guardar cambios'
+                      : 'Crear temporada'}
                 </button>
               </footer>
             </form>
@@ -627,7 +559,7 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
           <section className="mcatalogo-modal mcatalogo-modal--detalle">
             <header className="mcatalogo-modal__cabecera">
               <div>
-                <span>DETALLE DEL CATÁLOGO</span>
+                <span>DETALLE DE TEMPORADA</span>
                 <h2>{catalogoActual.nombre}</h2>
               </div>
               <button type="button" onClick={() => setModalDetalle(false)} aria-label="Cerrar">
@@ -642,7 +574,7 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
             <div className="mcatalogo-detalle-datos">
               <div>
                 <small>Temporada</small>
-                <strong>{catalogoActual.temporada}</strong>
+                <strong>{catalogoActual.nombre}</strong>
               </div>
               <div>
                 <small>Estado</small>
@@ -664,6 +596,7 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
                     <div>
                       <strong>{promo.nombre}</strong>
                       <small>{promo.descripcion}</small>
+                      <small>{promo.vigencia}</small>
                       <b>{promo.beneficio}</b>
                     </div>
                   </article>
@@ -690,7 +623,7 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
                 }}
               >
                 <Pencil size={16} />
-                Editar catálogo
+                Editar temporada
               </button>
             </footer>
           </section>

@@ -1,5 +1,5 @@
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo, type FormEvent } from 'react'
 
 import {
   Bell,
@@ -28,7 +28,7 @@ import ModuloReportes from './ModuloReportes'
 import ModuloCatalogos from './ModuloCatalogos'
 import ModuloProductos from './ModuloProductos'
 import ModuloCobranza from './ModuloCobranza'
-import { getApiUrl } from '../../services/auth'
+import { getApiUrl, getSesionActual } from '../../services/auth'
 
 import './PanelSupervisor.css'
 
@@ -118,45 +118,225 @@ type ActividadReciente = {
   fecha: string
 }
 
+type SolicitudPrestamoResumen = {
+  id: string
+  estado: string
+  cliente: string
+  producto: string
+  folio: string
+  montoSolicitado: number
+  rfc: string
+}
+
+type ClienteResumen = {
+  id: string
+  nombre: string
+  correo: string
+  rfc: string
+}
+
+type CasoCobranzaResumen = {
+  id: string
+  cliente: string
+  prestamo: string
+  diasHabilesAtraso: number
+  clasificacion: string
+}
+
+type AlertaSupervisor = {
+  id: string
+  modulo: 'prestamos' | 'cobranza'
+  titulo: string
+  detalle: string
+}
+
+type OperacionResumen = {
+  id: string
+  modulo: string
+  actividad: string
+  cliente: string
+  referencia: string
+  fecha: string
+  hora: string
+  resultado: string
+}
+
+type ResultadoBusqueda = {
+  id: string
+  tipo: 'Cliente' | 'Préstamo'
+  detalle: string
+  modulo: 'clientes' | 'prestamos'
+}
+
+function normalizarTexto(valor: string) {
+  return valor
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+}
+
+async function obtenerLista<T>(ruta: string, etiqueta: string): Promise<T[]> {
+  const respuesta = await fetch(getApiUrl(ruta))
+  if (!respuesta.ok) {
+    throw new Error(`No fue posible cargar ${etiqueta} (${respuesta.status}).`)
+  }
+
+  const datos: unknown = await respuesta.json()
+  if (!Array.isArray(datos)) {
+    throw new Error(`El servidor devolvió un formato inválido para ${etiqueta}.`)
+  }
+
+  return datos as T[]
+}
+
 export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {}) {
   const [activo, setActivo] = useState('inicio')
-  const [prestamosPendientes, setPrestamosPendientes] = useState<any[]>([])
+  const [solicitudesPrestamo, setSolicitudesPrestamo] = useState<SolicitudPrestamoResumen[]>([])
+  const [clientes, setClientes] = useState<ClienteResumen[]>([])
+  const [casosCobranza, setCasosCobranza] = useState<CasoCobranzaResumen[]>([])
   const [actividadReciente, setActividadReciente] = useState<ActividadReciente[]>([])
   const [notificacionesAbiertas, setNotificacionesAbiertas] = useState(false)
+  const [busqueda, setBusqueda] = useState('')
+  const [errorCarga, setErrorCarga] = useState('')
+  const [sesion] = useState(getSesionActual)
 
   useEffect(() => {
-    let activo = true
+    let montado = true
     Promise.all([
-      fetch(getApiUrl('/api/prestamos/solicitudes')),
-      fetch(getApiUrl('/api/admin/resumen')),
+      obtenerLista<SolicitudPrestamoResumen>(
+        '/api/prestamos/solicitudes',
+        'solicitudes de préstamo'
+      ),
+      obtenerLista<OperacionResumen>(
+        '/api/reportes/operaciones',
+        'actividad operativa'
+      ),
+      obtenerLista<CasoCobranzaResumen>('/api/cobranza', 'casos de cobranza'),
+      obtenerLista<ClienteResumen>('/api/clientes', 'clientes'),
     ])
-      .then(async ([prestamosRespuesta, resumenRespuesta]) => {
-        const prestamos = prestamosRespuesta.ok ? await prestamosRespuesta.json() : []
-        const resumen = resumenRespuesta.ok ? await resumenRespuesta.json() : null
-        if (!activo) return
+      .then(([prestamos, operaciones, cobranza, clientesCargados]) => {
+        if (!montado) return
 
-        if (Array.isArray(prestamos)) {
-          setPrestamosPendientes(
-            prestamos.filter(
-              (d) =>
-                d.estado === 'SUBMITTED' ||
-                d.estado === 'UNDER_REVIEW' ||
-                d.estado === 'PENDIENTE'
-            )
-          )
-        }
-        if (Array.isArray(resumen?.actividadReciente)) {
-          setActividadReciente(resumen.actividadReciente)
-        }
+        setSolicitudesPrestamo(prestamos)
+        setCasosCobranza(cobranza)
+        setClientes(clientesCargados)
+        setActividadReciente(
+          operaciones.slice(0, 10).map((operacion) => ({
+            id: operacion.id,
+            departamento: operacion.modulo,
+            titulo: operacion.actividad,
+            detalle: [operacion.cliente, operacion.referencia, operacion.resultado]
+              .filter(Boolean)
+              .join(' · '),
+            fecha: `${operacion.fecha}, ${operacion.hora}`,
+          }))
+        )
+        setErrorCarga('')
       })
       .catch((error) => {
-        if (activo) console.error('Error al cargar actividad del supervisor:', error)
+        if (montado) {
+          console.error('Error al cargar datos del panel del supervisor:', error)
+          setErrorCarga(
+            error instanceof Error
+              ? error.message
+              : 'No fue posible cargar los datos del panel.'
+          )
+        }
       })
 
     return () => {
-      activo = false
+      montado = false
     }
   }, [activo])
+
+  const prestamosPendientes = solicitudesPrestamo.filter((solicitud) => {
+    const estado = solicitud.estado.toUpperCase()
+    return estado === 'SUBMITTED' || estado === 'UNDER_REVIEW'
+  })
+
+  const alertas: AlertaSupervisor[] = [
+    ...prestamosPendientes.map((solicitud) => ({
+      id: `prestamo-${solicitud.id}`,
+      modulo: 'prestamos' as const,
+      titulo: 'Solicitud de préstamo por revisar',
+      detalle: `${solicitud.cliente} · ${solicitud.folio} · ${solicitud.estado}`,
+    })),
+    ...casosCobranza
+      .filter(
+        (caso) =>
+          caso.diasHabilesAtraso > 60 ||
+          caso.clasificacion.toLowerCase() === 'vencida'
+      )
+      .map((caso) => ({
+        id: `cobranza-${caso.id}`,
+        modulo: 'cobranza' as const,
+        titulo: 'Caso crítico de cobranza',
+        detalle: `${caso.cliente} · ${caso.prestamo} · ${caso.diasHabilesAtraso} días hábiles de atraso`,
+      })),
+  ]
+
+  const resultadosBusqueda = useMemo<ResultadoBusqueda[]>(() => {
+    const termino = normalizarTexto(busqueda.trim())
+    if (!termino) return []
+
+    const coincidenciasClientes = clientes
+      .filter((cliente) =>
+        normalizarTexto(`${cliente.nombre} ${cliente.correo} ${cliente.rfc}`).includes(
+          termino
+        )
+      )
+      .slice(0, 4)
+      .map((cliente) => ({
+        id: `cliente-${cliente.id}`,
+        tipo: 'Cliente' as const,
+        detalle: `${cliente.nombre}${cliente.rfc ? ` · RFC ${cliente.rfc}` : ''}`,
+        modulo: 'clientes' as const,
+      }))
+
+    const coincidenciasPrestamos = solicitudesPrestamo
+      .filter((solicitud) =>
+        normalizarTexto(
+          `${solicitud.cliente} ${solicitud.producto} ${solicitud.folio} ${solicitud.rfc}`
+        ).includes(termino)
+      )
+      .slice(0, 4)
+      .map((solicitud) => ({
+        id: `prestamo-${solicitud.id}`,
+        tipo: 'Préstamo' as const,
+        detalle: `${solicitud.cliente} · ${solicitud.folio}`,
+        modulo: 'prestamos' as const,
+      }))
+
+    return [...coincidenciasClientes, ...coincidenciasPrestamos].slice(0, 6)
+  }, [busqueda, clientes, solicitudesPrestamo])
+
+  function navegarAResultado(resultado: ResultadoBusqueda) {
+    setActivo(resultado.modulo)
+    setBusqueda('')
+  }
+
+  function manejarEnvioBusqueda(evento: FormEvent<HTMLFormElement>) {
+    evento.preventDefault()
+    if (resultadosBusqueda[0]) {
+      navegarAResultado(resultadosBusqueda[0])
+      return
+    }
+
+    const termino = normalizarTexto(busqueda)
+    setActivo(/prestamo|credito|solicitud/.test(termino) ? 'prestamos' : 'clientes')
+    setBusqueda('')
+  }
+
+  const nombreUsuario =
+    sesion?.nombre || sesion?.correo?.split('@')[0] || 'Usuario'
+  const inicialesUsuario =
+    nombreUsuario
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((parte) => parte[0])
+      .join('')
+      .toUpperCase() || 'U'
 
   return (
     <div className="sp-fondo">
@@ -221,14 +401,49 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
           {/* BARRA SUPERIOR */}
           <header className="sp-topbar">
 
-            <label className="sp-buscar">
-              <Search size={16} aria-hidden="true" />
-              <span className="sr-only">Buscar</span>
-              <input
-                type="search"
-                placeholder="Buscar cliente, préstamo o reporte"
-              />
-            </label>
+            <div className="sp-buscar-contenedor">
+              <form className="sp-buscar" role="search" onSubmit={manejarEnvioBusqueda}>
+                <Search size={16} aria-hidden="true" />
+                <label className="sr-only" htmlFor="supervisor-busqueda">
+                  Buscar clientes o préstamos
+                </label>
+                <input
+                  id="supervisor-busqueda"
+                  type="search"
+                  placeholder="Buscar cliente o préstamo"
+                  value={busqueda}
+                  onChange={(evento) => setBusqueda(evento.target.value)}
+                  aria-controls="supervisor-resultados-busqueda"
+                  aria-expanded={busqueda.trim().length > 0}
+                />
+              </form>
+
+              {busqueda.trim() && (
+                <div
+                  id="supervisor-resultados-busqueda"
+                  className="sp-buscar__resultados"
+                  role="listbox"
+                  aria-label="Resultados de búsqueda"
+                >
+                  {resultadosBusqueda.length === 0 ? (
+                    <p>No hay coincidencias. Presiona Enter para abrir el módulo.</p>
+                  ) : (
+                    resultadosBusqueda.map((resultado) => (
+                      <button
+                        key={resultado.id}
+                        type="button"
+                        role="option"
+                        aria-selected="false"
+                        onClick={() => navegarAResultado(resultado)}
+                      >
+                        <strong>{resultado.tipo}</strong>
+                        <span>{resultado.detalle}</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
 
             <div className="sp-topbar__acciones">
 
@@ -244,12 +459,17 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
                 <button
                   type="button"
                   className="sp-icono-btn sp-icono-btn--alerta"
-                  aria-label="Notificaciones"
+                  aria-label={`Notificaciones: ${alertas.length}`}
                   aria-expanded={notificacionesAbiertas}
                   aria-controls="supervisor-notificaciones"
                   onClick={() => setNotificacionesAbiertas((abiertas) => !abiertas)}
                 >
                   <Bell size={18} />
+                  {alertas.length > 0 && (
+                    <span className="sp-notificaciones__badge" aria-hidden="true">
+                      {alertas.length}
+                    </span>
+                  )}
                 </button>
 
                 {notificacionesAbiertas && (
@@ -268,17 +488,25 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
                         ×
                       </button>
                     </div>
-                    {actividadReciente.length === 0 ? (
+                    {alertas.length === 0 ? (
                       <p className="sp-notificaciones__vacio">
-                        No hay notificaciones recientes.
+                        No hay alertas pendientes.
                       </p>
                     ) : (
                       <ul className="sp-notificaciones__lista">
-                        {actividadReciente.slice(0, 5).map((actividad) => (
-                          <li key={actividad.id}>
-                            <strong>{actividad.titulo}</strong>
-                            <span>{actividad.detalle}</span>
-                            <small>{actividad.fecha}</small>
+                        {alertas.slice(0, 5).map((alerta) => (
+                          <li key={alerta.id}>
+                            <strong>{alerta.titulo}</strong>
+                            <span>{alerta.detalle}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActivo(alerta.modulo)
+                                setNotificacionesAbiertas(false)
+                              }}
+                            >
+                              Abrir módulo
+                            </button>
                           </li>
                         ))}
                       </ul>
@@ -289,11 +517,14 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
 
               <div className="sp-usuario">
                 <span className="sp-usuario__avatar" aria-hidden="true">
-                  CR
+                  {inicialesUsuario}
                 </span>
 
-                <span className="sp-usuario__nombre">
-                  Carlos Ramírez
+                <span className="sp-usuario__datos">
+                  <span className="sp-usuario__nombre">{nombreUsuario}</span>
+                  <span className="sp-usuario__correo">
+                    {sesion?.correo || 'Correo no disponible'}
+                  </span>
                 </span>
 
                 <ChevronDown size={16} aria-hidden="true" />
@@ -459,11 +690,14 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
                   </span>
 
                   <h2 className="sp-perfil__nombre">
-                    Carlos Ramírez
+                    {nombreUsuario}
                   </h2>
 
                   <span className="sp-perfil__rol">
                     Supervisor general
+                  </span>
+                  <span className="sp-perfil__correo">
+                    {sesion?.correo || 'Correo no disponible'}
                   </span>
                 </div>
               </section>
@@ -475,24 +709,44 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
               >
                 <div className="sp-card__cabecera">
                   <h2 id="titulo-reportes">
-                    Reportes de operación
+                    Alertas prioritarias
                   </h2>
 
                   <span className="sp-chip">
-                    Mensual <ChevronDown size={14} aria-hidden="true" />
+                    {alertas.length} activas
                   </span>
                 </div>
 
-                <div className="sp-vacio">
-                  <FileBarChart size={30} />
+                {errorCarga && (
+                  <p className="sp-error" role="alert">{errorCarga}</p>
+                )}
 
-                  <p>No hay reportes disponibles.</p>
-
-                  <small>
-                    Los indicadores y estadísticas se mostrarán
-                    cuando existan operaciones registradas.
-                  </small>
-                </div>
+                {alertas.length === 0 ? (
+                  <div className="sp-vacio">
+                    <FileBarChart size={30} />
+                    <p>No hay alertas prioritarias.</p>
+                    <small>
+                      Se mostrarán solicitudes pendientes y casos de cobranza con más de 60 días hábiles de atraso.
+                    </small>
+                  </div>
+                ) : (
+                  <ul className="sp-alertas__lista">
+                    {alertas.slice(0, 6).map((alerta) => (
+                      <li key={alerta.id}>
+                        <span>
+                          <strong>{alerta.titulo}</strong>
+                          <small>{alerta.detalle}</small>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActivo(alerta.modulo)}
+                        >
+                          Revisar
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </section>
 
               {/* ACTIVIDAD */}
@@ -502,7 +756,7 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
               >
                 <div className="sp-card__cabecera">
                   <h2 id="titulo-actividad">
-                    Actividad de hoy
+                    Actividad reciente
                   </h2>
                 </div>
 

@@ -7,6 +7,20 @@
   font-family: 'Segoe UI', system-ui, sans-serif;
 }
 
+.mc-error {
+  padding: 12px 15px;
+  border: 1px solid #e8b6b6;
+  border-radius: 10px;
+  background: #fff3f3;
+  color: #8e2d2d;
+  font-size: 13px;
+}
+
+.mc-contenedor button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
 .mc-encabezado {
   display: flex;
   align-items: flex-end;

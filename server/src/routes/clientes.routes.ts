@@ -1,8 +1,122 @@
 import { Router, Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { serializeData } from '../utils/serializer.js';
+import {
+  getMysqlConnectionId,
+  resolveActorUserId,
+  sanitizeErrorMessage,
+  setMysqlSessionActor
+} from '../utils/systemState.js';
 
 export const clientesRouter = Router();
+
+type CuotaPendiente = {
+  scheduled_principal: Prisma.Decimal;
+  scheduled_interest: Prisma.Decimal;
+  late_fee_due: Prisma.Decimal;
+  principal_paid: Prisma.Decimal;
+  interest_paid: Prisma.Decimal;
+  late_fee_paid: Prisma.Decimal;
+  due_date: Date;
+};
+
+type PrestamoVigente = {
+  id: bigint;
+  contract_number: string;
+  principal_balance: Prisma.Decimal;
+  annual_interest_rate: Prisma.Decimal;
+  status: string;
+  loan_installments: CuotaPendiente[];
+};
+
+type SolicitudConPrestamo = {
+  financial_products: { name: string };
+  loans: PrestamoVigente | null;
+};
+
+type EstadoCliente = 'ACTIVE' | 'PENDING' | 'REJECTED' | 'INACTIVE' | 'BLOCKED';
+
+function resumirPrestamos(solicitudes: SolicitudConPrestamo[]) {
+  const activos = solicitudes.flatMap((solicitud) =>
+    solicitud.loans?.status === 'ACTIVE'
+      ? [{ loan: solicitud.loans, producto: solicitud.financial_products }]
+      : []
+  );
+
+  const montoCuotaPendiente = (cuota?: CuotaPendiente) => {
+    if (!cuota) return new Prisma.Decimal(0);
+
+    const saldo = new Prisma.Decimal(cuota.scheduled_principal)
+      .minus(cuota.principal_paid)
+      .plus(cuota.scheduled_interest)
+      .minus(cuota.interest_paid)
+      .plus(cuota.late_fee_due)
+      .minus(cuota.late_fee_paid);
+
+    return saldo.greaterThan(0) ? saldo : new Prisma.Decimal(0);
+  };
+
+  const saldoTotal = activos.reduce(
+    (total, { loan }) => total.plus(loan.principal_balance),
+    new Prisma.Decimal(0)
+  );
+  const compromisosMensuales = activos.reduce(
+    (total, { loan }) =>
+      total.plus(montoCuotaPendiente(loan.loan_installments[0])),
+    new Prisma.Decimal(0)
+  );
+
+  const productos = activos.map(({ loan, producto }) => {
+    const siguienteCuota = loan.loan_installments[0];
+    return {
+      id: loan.id.toString(),
+      tipo: 'Préstamo',
+      nombre: producto.name,
+      numeroPrestamo: loan.contract_number,
+      saldo: loan.principal_balance.toNumber(),
+      pagoMensual: montoCuotaPendiente(siguienteCuota).toNumber(),
+      tasa: new Prisma.Decimal(loan.annual_interest_rate).mul(100).toNumber(),
+      frecuencia: 'Mensual',
+      fechaPago: siguienteCuota?.due_date.toISOString().split('T')[0] || '',
+      estado: loan.status
+    };
+  });
+
+  return {
+    saldoTotal,
+    compromisosMensuales,
+    productos
+  };
+}
+
+function normalizarCampo(campo: unknown) {
+  if (typeof campo !== 'string') return null;
+  const clave = campo
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, '');
+
+  const campos: Record<string, { columna: string; etiqueta: string }> = {
+    telefono: { columna: 'phone', etiqueta: 'Teléfono' },
+    phone: { columna: 'phone', etiqueta: 'Teléfono' },
+    correo: { columna: 'email', etiqueta: 'Correo electrónico' },
+    correoelectronico: { columna: 'email', etiqueta: 'Correo electrónico' },
+    email: { columna: 'email', etiqueta: 'Correo electrónico' },
+    direccion: { columna: 'address_line', etiqueta: 'Dirección' },
+    address: { columna: 'address_line', etiqueta: 'Dirección' },
+    address_line: { columna: 'address_line', etiqueta: 'Dirección' },
+    ingresos: { columna: 'income', etiqueta: 'Ingresos mensuales' },
+    ingresosmensuales: { columna: 'income', etiqueta: 'Ingresos mensuales' },
+    income: { columna: 'income', etiqueta: 'Ingresos mensuales' },
+    estado: { columna: 'status', etiqueta: 'Estado' },
+    status: { columna: 'status', etiqueta: 'Estado' }
+  };
+
+  return campos[clave] || null;
+}
 
 /**
  * GET /api/clientes
@@ -36,7 +150,7 @@ clientesRouter.get('/', async (req: Request, res: Response) => {
       where: whereClause,
       include: {
         customer_income_records: {
-          orderBy: { created_at: 'desc' },
+          orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
           take: 1
         },
         accounts: {
@@ -46,7 +160,15 @@ clientesRouter.get('/', async (req: Request, res: Response) => {
         },
         loan_applications: {
           include: {
-            financial_products: true
+            financial_products: true,
+            loans: {
+              include: {
+                loan_installments: {
+                  where: { status: { in: ['OPEN', 'PARTIAL'] } },
+                  orderBy: { due_date: 'asc' }
+                }
+              }
+            }
           }
         }
       },
@@ -56,8 +178,9 @@ clientesRouter.get('/', async (req: Request, res: Response) => {
     const resultado = clientes.map((c) => {
       const income = c.customer_income_records[0];
       const ingresos = income ? Number(income.monthly_amount) : 0;
-      const gastos = 0;
-      const otrasDeudas = 0;
+      const resumenPrestamos = resumirPrestamos(c.loan_applications);
+      const gastos = resumenPrestamos.compromisosMensuales.toNumber();
+      const otrasDeudas = resumenPrestamos.saldoTotal.toNumber();
 
       const productos = [
         ...c.accounts.map((a) => ({
@@ -68,15 +191,7 @@ clientesRouter.get('/', async (req: Request, res: Response) => {
           saldo: Number(a.balance),
           estado: a.status
         })),
-        ...c.loan_applications.map((la) => ({
-          id: la.id.toString(),
-          tipo: 'Préstamo',
-          nombre: la.financial_products.name,
-          numeroPrestamo: `SOL-${la.id}`,
-          saldo: Number(la.requested_amount),
-          tasa: Number(la.proposed_annual_rate) * 100,
-          estado: la.status
-        }))
+        ...resumenPrestamos.productos
       ];
 
       const nombreCompleto = [c.first_name, c.middle_name, c.paternal_surname, c.maternal_surname]
@@ -105,6 +220,7 @@ clientesRouter.get('/', async (req: Request, res: Response) => {
         otrasDeudas,
         estado: estadoLegible,
         statusRaw: c.status,
+        direccion: c.address_line || '',
         productos
       };
     });
@@ -300,7 +416,7 @@ clientesRouter.get('/:id', async (req: Request, res: Response) => {
       where: { id: clienteId },
       include: {
         customer_income_records: {
-          orderBy: { created_at: 'desc' },
+          orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
           take: 1
         },
         accounts: {
@@ -310,7 +426,15 @@ clientesRouter.get('/:id', async (req: Request, res: Response) => {
         },
         loan_applications: {
           include: {
-            financial_products: true
+            financial_products: true,
+            loans: {
+              include: {
+                loan_installments: {
+                  where: { status: { in: ['OPEN', 'PARTIAL'] } },
+                  orderBy: { due_date: 'asc' }
+                }
+              }
+            }
           }
         }
       }
@@ -322,8 +446,9 @@ clientesRouter.get('/:id', async (req: Request, res: Response) => {
 
     const income = c.customer_income_records[0];
     const ingresos = income ? Number(income.monthly_amount) : 0;
-    const gastos = 0;
-    const otrasDeudas = 0;
+    const resumenPrestamos = resumirPrestamos(c.loan_applications);
+    const gastos = resumenPrestamos.compromisosMensuales.toNumber();
+    const otrasDeudas = resumenPrestamos.saldoTotal.toNumber();
 
     const nombreCompleto = [c.first_name, c.middle_name, c.paternal_surname, c.maternal_surname]
       .filter(Boolean)
@@ -337,11 +462,27 @@ clientesRouter.get('/:id', async (req: Request, res: Response) => {
         curp: c.curp || '',
         correo: c.email || '',
         telefono: c.phone || '',
+        direccion: c.address_line || '',
         fechaRegistro: c.created_at.toISOString().split('T')[0],
         ingresos,
         gastos,
         otrasDeudas,
         estado: c.status,
+        statusRaw: c.status,
+        productos: [
+          ...c.accounts.map((account) => ({
+            id: account.id.toString(),
+            tipo:
+              account.financial_products.product_type === 'DEPOSIT_ACCOUNT'
+                ? 'Cuenta bancaria'
+                : 'Ahorro',
+            nombre: account.financial_products.name,
+            numeroCuenta: account.account_number,
+            saldo: Number(account.balance),
+            estado: account.status
+          })),
+          ...resumenPrestamos.productos
+        ],
         cuentas: c.accounts,
         solicitudesPrestamo: c.loan_applications
       })
@@ -417,34 +558,187 @@ clientesRouter.get('/:id/modificaciones', async (req: Request, res: Response) =>
 clientesRouter.post('/:id/modificaciones', async (req: Request, res: Response) => {
   try {
     const clienteId = BigInt(req.params.id);
-    const { campo, anterior, nuevo, motivo, supervisorId, supervisorNombre } = req.body;
+    const { campo, nuevo, motivo, supervisorNombre } = req.body;
+    const campoModificado = normalizarCampo(campo);
 
-    if (!campo || nuevo === undefined || !motivo) {
+    if (!campoModificado || nuevo === undefined || nuevo === null ||
+      typeof motivo !== 'string' || !motivo.trim()) {
       return res.status(400).json({
-        error: 'Datos incompletos. Se requiere campo modificado, valor nuevo y motivo obligatorio.'
+        error: 'Campo no permitido o datos incompletos. Se requiere un valor y motivo obligatorio.'
       });
     }
 
-    const appUserId = supervisorId ? BigInt(supervisorId) : BigInt(1);
+    let valorNuevo: string | null = null;
+    let ingresoNuevo: Prisma.Decimal | null = null;
+    let estadoNuevo: EstadoCliente | null = null;
 
-    // Inserción inmutable en audit_logs respetando el esquema de MySQL
-    const auditRecord = await prisma.audit_logs.create({
-      data: {
-        actor_user_id: appUserId,
-        entity_name: 'customers',
-        entity_pk: clienteId.toString(),
-        action: 'UPDATE',
-        old_data: JSON.stringify({ anterior }),
-        new_data: JSON.stringify({
-          campo,
-          nuevo,
-          motivo,
-          supervisor: supervisorNombre || 'Carlos Ramírez'
-        }),
-        connection_id: BigInt(1)
+    if (campoModificado.columna === 'status') {
+      const estados: EstadoCliente[] = [
+        'ACTIVE',
+        'PENDING',
+        'REJECTED',
+        'INACTIVE',
+        'BLOCKED'
+      ];
+      const estado = estados.find(
+        (valor) => valor === String(nuevo).trim().toUpperCase()
+      );
+      if (!estado) {
+        return res.status(400).json({ error: 'El estado del cliente no es válido.' });
       }
+      estadoNuevo = estado;
+      valorNuevo = estado;
+    } else if (campoModificado.columna === 'income') {
+      try {
+        ingresoNuevo = new Prisma.Decimal(String(nuevo));
+      } catch {
+        return res.status(400).json({ error: 'El ingreso mensual debe ser un monto válido.' });
+      }
+      if (
+        !ingresoNuevo.isFinite() ||
+        ingresoNuevo.isNegative() ||
+        ingresoNuevo.decimalPlaces() > 2
+      ) {
+        return res.status(400).json({
+          error: 'El ingreso mensual debe ser un monto no negativo con hasta dos decimales.'
+        });
+      }
+      valorNuevo = ingresoNuevo.toFixed(2);
+    } else {
+      valorNuevo = String(nuevo).trim();
+      if (campoModificado.columna === 'email') {
+        valorNuevo = valorNuevo.toLowerCase();
+        if (valorNuevo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(valorNuevo)) {
+          return res.status(400).json({ error: 'El correo electrónico no es válido.' });
+        }
+      }
+    }
+
+    const actorId = await resolveActorUserId(req);
+    const resultado = await prisma.$transaction(async (tx) => {
+      await setMysqlSessionActor(tx, actorId);
+
+      const cliente = await tx.customers.findUnique({
+        where: { id: clienteId },
+        include: {
+          customer_income_records: {
+            orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+            take: 1
+          }
+        }
+      });
+      if (!cliente) return { noEncontrado: true as const };
+
+      let valorAnterior: string;
+      switch (campoModificado.columna) {
+        case 'phone':
+          valorAnterior = cliente.phone || '';
+          break;
+        case 'email':
+          valorAnterior = cliente.email || '';
+          break;
+        case 'address_line':
+          valorAnterior = cliente.address_line || '';
+          break;
+        case 'status':
+          valorAnterior = cliente.status;
+          break;
+        default:
+          valorAnterior =
+            cliente.customer_income_records[0]?.monthly_amount.toFixed(2) || '0.00';
+      }
+
+      const valorAnteriorNormalizado =
+        campoModificado.columna === 'email'
+          ? valorAnterior.toLowerCase()
+          : valorAnterior;
+      if (valorAnteriorNormalizado === valorNuevo) {
+        return { sinCambios: true as const };
+      }
+
+      switch (campoModificado.columna) {
+        case 'phone':
+          await tx.customers.update({
+            where: { id: clienteId },
+            data: { phone: valorNuevo || null }
+          });
+          break;
+        case 'email':
+          await tx.customers.update({
+            where: { id: clienteId },
+            data: { email: valorNuevo || null }
+          });
+          break;
+        case 'address_line':
+          await tx.customers.update({
+            where: { id: clienteId },
+            data: { address_line: valorNuevo || null }
+          });
+          break;
+        case 'status':
+          if (!estadoNuevo) {
+            throw new Error('No se pudo validar el estado solicitado.');
+          }
+          await tx.customers.update({
+            where: { id: clienteId },
+            data: { status: estadoNuevo }
+          });
+          break;
+        case 'income':
+          if (!ingresoNuevo) {
+            throw new Error('No se pudo validar el ingreso solicitado.');
+          }
+          await tx.customer_income_records.create({
+            data: {
+              customer_id: clienteId,
+              monthly_amount: ingresoNuevo,
+              is_declared: true,
+              income_source: 'Actualización de ingresos del socio',
+              verified: false,
+              valid_from: new Date(),
+              created_by: actorId
+            }
+          });
+      }
+
+      const connectionId = await getMysqlConnectionId(tx);
+      const auditRecord = await tx.audit_logs.create({
+        data: {
+          actor_user_id: actorId,
+          entity_name: 'customers',
+          entity_pk: clienteId.toString(),
+          action: 'UPDATE',
+          old_data: JSON.stringify({
+            campo: campoModificado.etiqueta,
+            anterior: valorAnterior
+          }),
+          new_data: JSON.stringify({
+            campo: campoModificado.etiqueta,
+            nuevo: valorNuevo,
+            motivo: motivo.trim(),
+            supervisor: typeof supervisorNombre === 'string' && supervisorNombre.trim()
+              ? supervisorNombre.trim()
+              : 'Supervisor'
+          }),
+          connection_id: connectionId
+        }
+      });
+
+      return {
+        auditRecord,
+        noEncontrado: false as const,
+        sinCambios: false as const
+      };
     });
 
+    if ('noEncontrado' in resultado && resultado.noEncontrado) {
+      return res.status(404).json({ error: 'Cliente no encontrado.' });
+    }
+    if ('sinCambios' in resultado && resultado.sinCambios) {
+      return res.status(400).json({ error: 'No se detectaron cambios en el campo seleccionado.' });
+    }
+
+    const auditRecord = resultado.auditRecord;
     res.status(201).json(
       serializeData({
         mensaje: 'Modificación registrada exitosamente en el historial acumulativo.',
@@ -453,6 +747,11 @@ clientesRouter.post('/:id/modificaciones', async (req: Request, res: Response) =
       })
     );
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('Error al aplicar modificación del cliente:', error);
+    const clean = sanitizeErrorMessage(
+      error,
+      'No se pudo aplicar la modificación del cliente.'
+    );
+    res.status(clean.status).json({ error: clean.message });
   }
 });

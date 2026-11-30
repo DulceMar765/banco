@@ -14,21 +14,53 @@ import {
   Users,
   Wallet,
 } from 'lucide-react'
+import { getApiUrl } from '../../services/auth'
 import './ModuloReportes.css'
 
 type Seccion = 'general' | 'escritorio' | 'caja' | 'comparacion'
 type Puesto = 'Escritorio' | 'Caja'
+type Periodo = 'hoy' | 'semana' | 'mes' | 'todo' | 'personalizado'
 
 type Operacion = {
-  id: number
+  id: string
   empleado: string
   puesto: Puesto
+  modulo: string
   actividad: string
+  accionAuditoria: string
   cliente: string
   tipoPersona: 'Cliente' | 'Externo'
   fecha: string
   resultado: 'Completado' | 'Pendiente' | 'Rechazado'
   importe: number
+}
+
+type ResumenReportes = {
+  general: {
+    clientesNuevos: number
+    clientesAtendidos: number
+    personasExternas: number
+    productosAsignados: number
+    pagosRecibidos: number
+    montoTotalRecibido: number
+    operacionesTotales: number
+  }
+  escritorio: {
+    clientesNuevos: number
+    clientesAtendidos: number
+    productosAsignados: number
+    tramitesRealizados: number
+    actualizacionesDatos: number
+    personasExternas: number
+  }
+  caja: {
+    pagosRecibidos: number
+    clientesPagadores: number
+    montoTotalEfectivo: number
+    operacionesCaja: number
+    clientesAtendidos: number
+    personasExternas: number
+  }
 }
 
 type ModuloReportesProps = {
@@ -58,71 +90,168 @@ const fechaLocal = (fecha: Date) => {
 
 export default function ModuloReportes({ onVolver }: ModuloReportesProps) {
   const [seccion, setSeccion] = useState<Seccion>('general')
-  const [periodo, setPeriodo] = useState('mes')
+  const [periodo, setPeriodo] = useState<Periodo>('mes')
+  const [fechaInicio, setFechaInicio] = useState('')
+  const [fechaFin, setFechaFin] = useState('')
   const [empleado, setEmpleado] = useState('todos')
   const [busqueda, setBusqueda] = useState('')
   const [operaciones, setOperaciones] = useState<Operacion[]>([])
+  const [empleadosDisponibles, setEmpleadosDisponibles] = useState<string[]>([])
+  const [resumenServidor, setResumenServidor] = useState<ResumenReportes | null>(null)
+  const [cargando, setCargando] = useState(true)
+  const [error, setError] = useState('')
   const [fechaActual] = useState(() => new Date())
 
+  const parametrosReporte = useMemo(() => {
+    const hoy = fechaLocal(fechaActual)
+    let inicio = ''
+    let fin = ''
+
+    if (periodo === 'hoy') {
+      inicio = hoy
+      fin = hoy
+    } else if (periodo === 'semana') {
+      const inicioSemana = new Date(fechaActual)
+      inicioSemana.setDate(fechaActual.getDate() - fechaActual.getDay())
+      inicio = fechaLocal(inicioSemana)
+      fin = hoy
+    } else if (periodo === 'mes') {
+      inicio = fechaLocal(new Date(fechaActual.getFullYear(), fechaActual.getMonth(), 1))
+      fin = hoy
+    } else if (periodo === 'personalizado') {
+      inicio = fechaInicio
+      fin = fechaFin
+    }
+
+    const params = new URLSearchParams({
+      fechaInicio: inicio,
+      fechaFin: fin,
+      puesto:
+        seccion === 'escritorio'
+          ? 'Escritorio'
+          : seccion === 'caja'
+            ? 'Caja'
+            : 'todos',
+      empleado,
+    })
+    return params.toString()
+  }, [empleado, fechaActual, fechaFin, fechaInicio, periodo, seccion])
+  const rangoPersonalizadoInvalido =
+    periodo === 'personalizado' &&
+    (!fechaInicio || !fechaFin || fechaInicio > fechaFin)
+
   useEffect(() => {
+    if (rangoPersonalizadoInvalido) {
+      setCargando(false)
+      setError('Selecciona un rango válido: fecha inicial y final, con fecha final igual o posterior.')
+      return
+    }
+
     let activo = true
-    fetch('http://localhost:3001/api/reportes/operaciones')
-      .then((res) => (res.ok ? res.json() : []))
-      .then((data: any[]) => {
-        if (!activo || !Array.isArray(data)) return
-        const mapeadas: Operacion[] = data.map((d, idx) => ({
-          id: Number(d.id) || idx + 1,
-          empleado: d.empleado || 'Personal de Sucursal',
+    const controller = new AbortController()
+    setCargando(true)
+    setError('')
+
+    Promise.all([
+      fetch(getApiUrl(`/api/reportes/operaciones?${parametrosReporte}`), {
+        signal: controller.signal,
+      }),
+      fetch(getApiUrl(`/api/reportes/resumen?${parametrosReporte}`), {
+        signal: controller.signal,
+      }),
+    ])
+      .then(async ([operacionesRespuesta, resumenRespuesta]) => {
+        const [operacionesData, resumenData] = await Promise.all([
+          operacionesRespuesta.json().catch(() => ({})),
+          resumenRespuesta.json().catch(() => ({})),
+        ])
+        if (!operacionesRespuesta.ok) {
+          throw new Error(
+            operacionesData.error || 'No se pudieron cargar las operaciones.'
+          )
+        }
+        if (!resumenRespuesta.ok) {
+          throw new Error(
+            resumenData.error || 'No se pudo cargar el resumen de reportes.'
+          )
+        }
+        if (!Array.isArray(operacionesData)) {
+          throw new Error('El servidor devolvió un listado de operaciones inválido.')
+        }
+        if (
+          !resumenData?.general ||
+          !resumenData?.escritorio ||
+          !resumenData?.caja
+        ) {
+          throw new Error('El servidor devolvió un resumen de reportes inválido.')
+        }
+        return [operacionesData, resumenData] as const
+      })
+      .then(([data, resumen]) => {
+        if (!activo) return
+        const mapeadas: Operacion[] = data.map((d: any) => ({
+          id: String(d.id),
+          empleado: String(d.empleado || 'Personal de sucursal'),
           puesto: d.puesto === 'Caja' ? 'Caja' : 'Escritorio',
-          actividad: d.actividad || 'Operación en sucursal',
-          cliente: d.cliente || 'Persona atendida',
+          modulo: String(d.modulo || ''),
+          actividad: String(d.actividad || 'Operación en sucursal'),
+          accionAuditoria: String(d.accionAuditoria || ''),
+          cliente: String(d.cliente || 'Persona atendida'),
           tipoPersona: d.tipoPersona === 'Externo' ? 'Externo' : 'Cliente',
-          fecha: d.fecha || new Date().toISOString().split('T')[0],
-          resultado: d.resultado || 'Completado',
+          fecha: String(d.fecha || '').slice(0, 10),
+          resultado:
+            d.resultado === 'Pendiente' || d.resultado === 'Rechazado'
+              ? d.resultado
+              : 'Completado',
           importe: Number(d.importe) || 0,
         }))
         setOperaciones(mapeadas)
+        setEmpleadosDisponibles((actuales) =>
+          [...new Set([...actuales, ...mapeadas.map((op) => op.empleado)])].sort()
+        )
+        setResumenServidor(resumen as ResumenReportes)
       })
-      .catch((err) => {
-        console.warn('Backend desconectado para reportes:', err)
+      .catch((loadError: Error) => {
+        if (activo && loadError.name !== 'AbortError') {
+          setError(loadError.message)
+          setOperaciones([])
+          setResumenServidor(null)
+        }
+      })
+      .finally(() => {
+        if (activo) setCargando(false)
       })
 
     return () => {
       activo = false
+      controller.abort()
     }
-  }, [])
+  }, [parametrosReporte, rangoPersonalizadoInvalido])
 
-  const empleados = useMemo(
-    () => [...new Set(operaciones.map((op) => op.empleado))].sort(),
-    [operaciones]
-  )
+  const empleados = empleadosDisponibles
 
   const operacionesFiltradas = useMemo(() => {
     return operaciones.filter((op) => {
-      const coincideEmpleado = empleado === 'todos' || op.empleado === empleado
       const coincideBusqueda =
         `${op.empleado} ${op.actividad} ${op.cliente}`
           .toLowerCase()
           .includes(busqueda.toLowerCase())
 
-      const hoyTexto = fechaLocal(fechaActual)
-      const inicioSemana = new Date(fechaActual)
-      inicioSemana.setDate(fechaActual.getDate() - fechaActual.getDay())
-      const inicioMes = new Date(fechaActual.getFullYear(), fechaActual.getMonth(), 1)
-
-      let coincidePeriodo = true
-      if (periodo === 'hoy') coincidePeriodo = op.fecha === hoyTexto
-      if (periodo === 'semana') coincidePeriodo = op.fecha >= fechaLocal(inicioSemana)
-      if (periodo === 'mes') coincidePeriodo = op.fecha >= fechaLocal(inicioMes) && op.fecha <= hoyTexto
-
-      const coincideSeccion =
-        seccion === 'general' || seccion === 'comparacion'
-          ? true
-          : op.puesto === (seccion === 'escritorio' ? 'Escritorio' : 'Caja')
-
-      return coincideEmpleado && coincideBusqueda && coincidePeriodo && coincideSeccion
+      return coincideBusqueda
     })
-  }, [operaciones, empleado, busqueda, periodo, seccion, fechaActual])
+  }, [operaciones, busqueda])
+
+  const aplicarResumenServidor =
+    periodo === 'todo' &&
+    empleado === 'todos' &&
+    !busqueda.trim() &&
+    resumenServidor !== null
+  const resumenSeleccionado =
+    seccion === 'escritorio'
+      ? resumenServidor?.escritorio
+      : seccion === 'caja'
+        ? resumenServidor?.caja
+        : resumenServidor?.general
 
   const completadas = operacionesFiltradas.filter(
     (op) => op.resultado === 'Completado'
@@ -144,6 +273,64 @@ export default function ModuloReportes({ onVolver }: ModuloReportesProps) {
       op.puesto === 'Caja' && op.actividad.toLowerCase().includes('abono')
   )
   const totalRecibido = pagos.reduce((total, op) => total + op.importe, 0)
+  const operacionesEscritorio = completadas.filter((op) => op.puesto === 'Escritorio')
+  const operacionesCaja = completadas.filter((op) => op.puesto === 'Caja')
+  const clientesEscritorio = new Set(
+    operacionesEscritorio
+      .filter((op) => op.tipoPersona === 'Cliente')
+      .map((op) => op.cliente)
+  ).size
+  const personasExternasEscritorio = operacionesEscritorio.filter(
+    (op) => op.tipoPersona === 'Externo'
+  ).length
+  const tramitesEscritorio = operacionesFiltradas.filter(
+    (op) => op.puesto === 'Escritorio' &&
+      (op.modulo === 'Préstamos' || /solicitud|trámite/i.test(op.actividad))
+  ).length
+  const actualizacionesEscritorio = operacionesFiltradas.filter(
+    (op) => op.puesto === 'Escritorio' &&
+      op.accionAuditoria === 'UPDATE' &&
+      op.modulo === 'Clientes'
+  ).length
+  const pagosCaja = operacionesCaja.filter(
+    (op) => /pago|abono/i.test(op.actividad)
+  )
+  const clientesPagadores = new Set(
+    pagosCaja
+      .filter((op) => op.tipoPersona === 'Cliente')
+      .map((op) => op.cliente)
+  ).size
+  const clientesCaja = new Set(
+    operacionesCaja
+      .filter((op) => op.tipoPersona === 'Cliente')
+      .map((op) => op.cliente)
+  ).size
+  const personasExternasCaja = operacionesCaja.filter(
+    (op) => op.tipoPersona === 'Externo'
+  ).length
+  const montoEfectivoCaja = operacionesCaja
+    .filter((op) => /pago|abono|depósito/i.test(op.actividad))
+    .reduce((total, op) => total + op.importe, 0)
+  const escritorioMetricas = aplicarResumenServidor && resumenServidor
+    ? resumenServidor.escritorio
+    : {
+        clientesNuevos,
+        clientesAtendidos: clientesEscritorio,
+        productosAsignados,
+        tramitesRealizados: tramitesEscritorio,
+        actualizacionesDatos: actualizacionesEscritorio,
+        personasExternas: personasExternasEscritorio,
+      }
+  const cajaMetricas = aplicarResumenServidor && resumenServidor
+    ? resumenServidor.caja
+    : {
+        pagosRecibidos: pagosCaja.length,
+        clientesPagadores,
+        montoTotalEfectivo: montoEfectivoCaja,
+        operacionesCaja: operacionesCaja.length,
+        clientesAtendidos: clientesCaja,
+        personasExternas: personasExternasCaja,
+      }
   const pendientes = operacionesFiltradas.filter(
     (op) => op.resultado === 'Pendiente'
   ).length
@@ -186,6 +373,31 @@ export default function ModuloReportes({ onVolver }: ModuloReportesProps) {
     1,
     ...empleadosResumen.map((item) => item.total)
   )
+
+  const clientesAtendidosReporte =
+    aplicarResumenServidor && resumenSeleccionado
+      ? resumenSeleccionado.clientesAtendidos
+      : clientesAtendidos
+  const clientesNuevosReporte =
+    aplicarResumenServidor && resumenSeleccionado
+      ? 'clientesNuevos' in resumenSeleccionado
+        ? resumenSeleccionado.clientesNuevos
+        : 0
+      : clientesNuevos
+  const productosAsignadosReporte =
+    aplicarResumenServidor && resumenSeleccionado
+      ? 'productosAsignados' in resumenSeleccionado
+        ? resumenSeleccionado.productosAsignados
+        : 0
+      : productosAsignados
+  const totalRecibidoReporte =
+    aplicarResumenServidor && resumenSeleccionado
+      ? 'montoTotalEfectivo' in resumenSeleccionado
+        ? resumenSeleccionado.montoTotalEfectivo
+        : 'montoTotalRecibido' in resumenSeleccionado
+          ? resumenSeleccionado.montoTotalRecibido
+          : 0
+      : totalRecibido
 
   const tituloSeccion: Record<Seccion, string> = {
     general: 'Reporte general',
@@ -251,7 +463,12 @@ export default function ModuloReportes({ onVolver }: ModuloReportesProps) {
           </div>
         </div>
 
-        <button type="button" className="mr-exportar" onClick={descargarCSV}>
+        <button
+          type="button"
+          className="mr-exportar"
+          onClick={descargarCSV}
+          disabled={cargando || operacionesFiltradas.length === 0}
+        >
           <Download size={17} />
           Exportar CSV
         </button>
@@ -261,13 +478,36 @@ export default function ModuloReportes({ onVolver }: ModuloReportesProps) {
         <label className="mr-filtro">
           <CalendarDays size={17} />
           <span>Periodo</span>
-          <select value={periodo} onChange={(e) => setPeriodo(e.target.value)}>
+          <select value={periodo} onChange={(e) => setPeriodo(e.target.value as Periodo)}>
             <option value="hoy">Hoy</option>
             <option value="semana">Esta semana</option>
             <option value="mes">Este mes</option>
             <option value="todo">Todo el registro</option>
+            <option value="personalizado">Rango personalizado</option>
           </select>
         </label>
+
+        {periodo === 'personalizado' && (
+          <>
+            <label className="mr-filtro">
+              <span>Desde</span>
+              <input
+                type="date"
+                value={fechaInicio}
+                onChange={(e) => setFechaInicio(e.target.value)}
+              />
+            </label>
+            <label className="mr-filtro">
+              <span>Hasta</span>
+              <input
+                type="date"
+                min={fechaInicio || undefined}
+                value={fechaFin}
+                onChange={(e) => setFechaFin(e.target.value)}
+              />
+            </label>
+          </>
+        )}
 
         <label className="mr-filtro">
           <Users size={17} />
@@ -289,6 +529,9 @@ export default function ModuloReportes({ onVolver }: ModuloReportesProps) {
           />
         </label>
       </section>
+
+      {error && <div className="mr-error" role="alert">{error}</div>}
+      {cargando && <div className="mr-cargando" role="status">Cargando reportes desde MySQL...</div>}
 
       <nav className="mr-pestanas" aria-label="Secciones de reportes">
         {([
@@ -323,7 +566,7 @@ export default function ModuloReportes({ onVolver }: ModuloReportesProps) {
           <span className="mr-indicador__icono azul"><Users size={21} /></span>
           <div>
             <span>Clientes atendidos</span>
-            <strong>{clientesAtendidos}</strong>
+            <strong>{clientesAtendidosReporte}</strong>
             <small>Clientes únicos con operación completada</small>
           </div>
         </article>
@@ -332,7 +575,7 @@ export default function ModuloReportes({ onVolver }: ModuloReportesProps) {
           <span className="mr-indicador__icono verde"><UserPlus size={21} /></span>
           <div>
             <span>Clientes nuevos</span>
-            <strong>{clientesNuevos}</strong>
+            <strong>{clientesNuevosReporte}</strong>
             <small>Registros completados</small>
           </div>
         </article>
@@ -341,7 +584,7 @@ export default function ModuloReportes({ onVolver }: ModuloReportesProps) {
           <span className="mr-indicador__icono morado"><PackageCheck size={21} /></span>
           <div>
             <span>Productos asignados</span>
-            <strong>{productosAsignados}</strong>
+            <strong>{productosAsignadosReporte}</strong>
             <small>Asignaciones completadas</small>
           </div>
         </article>
@@ -350,7 +593,7 @@ export default function ModuloReportes({ onVolver }: ModuloReportesProps) {
           <span className="mr-indicador__icono naranja"><Wallet size={21} /></span>
           <div>
             <span>Dinero recibido</span>
-            <strong>{dinero(totalRecibido)}</strong>
+            <strong>{dinero(totalRecibidoReporte)}</strong>
             <small>{pagos.length} pagos o abonos completados</small>
           </div>
         </article>
@@ -422,9 +665,12 @@ export default function ModuloReportes({ onVolver }: ModuloReportesProps) {
           </div>
 
           <div className="mr-tarjetas-actividad">
-            <div><UserPlus size={19} /><span>Clientes nuevos</span><strong>{clientesNuevos}</strong></div>
-            <div><PackageCheck size={19} /><span>Productos asignados</span><strong>{productosAsignados}</strong></div>
-            <div><Users size={19} /><span>Atenciones externas</span><strong>{completadas.filter((op) => op.puesto === 'Escritorio' && op.tipoPersona === 'Externo').length}</strong></div>
+            <div><UserPlus size={19} /><span>Clientes nuevos</span><strong>{escritorioMetricas.clientesNuevos}</strong></div>
+            <div><Users size={19} /><span>Clientes atendidos</span><strong>{escritorioMetricas.clientesAtendidos}</strong></div>
+            <div><PackageCheck size={19} /><span>Productos asignados</span><strong>{escritorioMetricas.productosAsignados}</strong></div>
+            <div><FileText size={19} /><span>Solicitudes y trámites</span><strong>{escritorioMetricas.tramitesRealizados}</strong></div>
+            <div><FileText size={19} /><span>Actualizaciones de expediente</span><strong>{escritorioMetricas.actualizacionesDatos}</strong></div>
+            <div><Users size={19} /><span>Personas externas</span><strong>{escritorioMetricas.personasExternas}</strong></div>
           </div>
         </section>
       )}
@@ -440,9 +686,12 @@ export default function ModuloReportes({ onVolver }: ModuloReportesProps) {
           </div>
 
           <div className="mr-tarjetas-actividad">
-            <div><Wallet size={19} /><span>Pagos y abonos</span><strong>{pagos.length}</strong></div>
-            <div><TrendingUp size={19} /><span>Total recibido</span><strong>{dinero(totalRecibido)}</strong></div>
-            <div><Users size={19} /><span>Atenciones externas</span><strong>{completadas.filter((op) => op.puesto === 'Caja' && op.tipoPersona === 'Externo').length}</strong></div>
+            <div><Wallet size={19} /><span>Pagos y abonos</span><strong>{cajaMetricas.pagosRecibidos}</strong></div>
+            <div><Users size={19} /><span>Clientes pagadores</span><strong>{cajaMetricas.clientesPagadores}</strong></div>
+            <div><TrendingUp size={19} /><span>Dinero recibido</span><strong>{dinero(cajaMetricas.montoTotalEfectivo)}</strong></div>
+            <div><PackageCheck size={19} /><span>Operaciones de caja</span><strong>{cajaMetricas.operacionesCaja}</strong></div>
+            <div><Users size={19} /><span>Clientes atendidos</span><strong>{cajaMetricas.clientesAtendidos}</strong></div>
+            <div><Users size={19} /><span>Personas externas</span><strong>{cajaMetricas.personasExternas}</strong></div>
           </div>
         </section>
       )}

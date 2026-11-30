@@ -1,12 +1,11 @@
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   ArrowLeft,
   Award,
   Gift,
   Coins,
   Plus,
-  Trash2,
   ShoppingBag,
   CalendarDays,
   Users,
@@ -23,9 +22,7 @@ type Cliente = {
   id: string
   nombre: string
   puntos: number
-  ahorroMensual: number
-  estadoDeuda: string
-  elegible: boolean
+  estado: string
 }
 
 type Producto = {
@@ -35,10 +32,22 @@ type Producto = {
   proveedor: string
   puntos: number
   estado: 'Disponible' | 'Agotado'
+  stock: number
+}
+
+type Proveedor = {
+  id: string
+  nombre: string
+}
+
+type Temporada = {
+  id: string
+  nombre: string
+  activa: boolean
 }
 
 type Movimiento = {
-  id: number
+  id: string
   cliente: string
   concepto: string
   puntos: number
@@ -55,79 +64,121 @@ export default function ModuloLealtad({ onVolver }: Props) {
   const [clientes, setClientes] = useState<Cliente[]>([])
   const [productos, setProductos] = useState<Producto[]>([])
   const [movimientos, setMovimientos] = useState<Movimiento[]>([])
+  const [proveedores, setProveedores] = useState<Proveedor[]>([])
+  const [temporadas, setTemporadas] = useState<Temporada[]>([])
 
-  const [puntosAhorro, setPuntosAhorro] = useState(50)
-  const [puntosProducto, setPuntosProducto] = useState(20)
-  const [ajusteInteres, setAjusteInteres] = useState(0)
+  const [puntosAhorro, setPuntosAhorro] = useState(0)
+  const [puntosProducto, setPuntosProducto] = useState(0)
 
   const [mostrarProducto, setMostrarProducto] = useState(false)
+  const [procesando, setProcesando] = useState(false)
+  const [cargando, setCargando] = useState(true)
 
   const [nuevoProducto, setNuevoProducto] = useState({
     nombre: '',
-    temporada: 'Navidad',
-    proveedor: '',
+    descripcion: '',
+    temporadaId: '',
+    proveedorId: '',
     puntos: '',
+    stock: '25',
   })
 
   const [mensaje, setMensaje] = useState('')
 
-  useEffect(() => {
-    let activo = true
-
-    Promise.all([
-      fetch(getApiUrl('/api/lealtad/clientes')),
-      fetch(getApiUrl('/api/lealtad/resumen')),
-      fetch(getApiUrl('/api/lealtad/catalogo')),
-    ])
-      .then(async ([clientesRespuesta, resumenRespuesta, catalogoRespuesta]) => {
-        if (!clientesRespuesta.ok || !resumenRespuesta.ok || !catalogoRespuesta.ok) {
-          throw new Error('No fue posible consultar la información de lealtad.')
-        }
-        return Promise.all([
-          clientesRespuesta.json(),
-          resumenRespuesta.json(),
-          catalogoRespuesta.json(),
-        ])
-      })
-      .then(([clientesReales, resumen, catalogo]) => {
-        if (!activo) return
-        setClientes(
-          clientesReales.map((cliente: { id: string; nombre: string; puntos: string; estado: string }) => ({
-            id: String(cliente.id),
-            nombre: cliente.nombre,
-            puntos: Number(cliente.puntos),
-            ahorroMensual: 0,
-            estadoDeuda: cliente.estado,
-            elegible: cliente.estado === 'ACTIVE',
-          }))
+  const cargarDatos = useCallback(async () => {
+    try {
+      const urls = [
+        '/api/lealtad/clientes',
+        '/api/lealtad/resumen',
+        '/api/lealtad/catalogo',
+        '/api/lealtad/movimientos',
+        '/api/lealtad/catalogo/opciones',
+      ]
+      const respuestas = await Promise.all(
+        urls.map((url) => fetch(getApiUrl(url)))
+      )
+      const datos = await Promise.all(
+        respuestas.map((respuesta) => respuesta.json().catch(() => ({})))
+      )
+      const indiceError = respuestas.findIndex((respuesta) => !respuesta.ok)
+      if (indiceError !== -1) {
+        throw new Error(
+          datos[indiceError]?.error || 'No fue posible consultar la información de lealtad.'
         )
-        setProductos(
-          (Array.isArray(catalogo) ? catalogo : []).map((producto: {
-            id: string
-            nombre: string
-            proveedor: string
-            puntosRequeridos: number
-            disponible: boolean
-          }) => ({
-            id: String(producto.id),
-            nombre: producto.nombre,
-            temporada: 'Permanente',
-            proveedor: producto.proveedor,
-            puntos: Number(producto.puntosRequeridos),
-            estado: producto.disponible ? 'Disponible' : 'Agotado',
-          }))
-        )
-        setPuntosAhorro(resumen.metricas.puntosPorAhorro)
-        setPuntosProducto(resumen.metricas.puntosPorAbono)
-      })
-      .catch((error: Error) => {
-        if (activo) setMensaje(error.message)
-      })
+      }
 
-    return () => {
-      activo = false
+      const [clientesReales, resumen, catalogo, movimientosReales, opciones] = datos
+      if (!Array.isArray(clientesReales) || !Array.isArray(catalogo) ||
+        !Array.isArray(movimientosReales)) {
+        throw new Error('El servidor devolvió datos de lealtad inválidos.')
+      }
+
+      setClientes(
+        clientesReales.map((cliente: { id: string; nombre: string; puntos: string; estado: string }) => ({
+          id: String(cliente.id),
+          nombre: cliente.nombre,
+          puntos: Number(cliente.puntos),
+            estado: cliente.estado === 'ACTIVE' ? 'Activo' : 'Inactivo',
+        }))
+      )
+      setProductos(
+        catalogo.map((producto: {
+          id: string
+          nombre: string
+          temporada: string
+          proveedor: string
+          puntosRequeridos: number
+          stock: number
+          disponible: boolean
+        }) => ({
+          id: String(producto.id),
+          nombre: producto.nombre,
+          temporada: producto.temporada,
+          proveedor: producto.proveedor,
+          puntos: Number(producto.puntosRequeridos),
+          stock: Number(producto.stock),
+          estado: producto.disponible ? 'Disponible' : 'Agotado',
+        }))
+      )
+      setMovimientos(
+        movimientosReales.map((movimiento: {
+          id: string
+          cliente: string
+          concepto: string
+          puntos: string
+          fecha: string
+        }) => ({
+          id: String(movimiento.id),
+          cliente: movimiento.cliente,
+          concepto: movimiento.concepto,
+          puntos: Number(movimiento.puntos),
+          fecha: new Date(movimiento.fecha).toLocaleString('es-MX'),
+        }))
+      )
+      setProveedores(
+        Array.isArray(opciones?.proveedores) ? opciones.proveedores : []
+      )
+      setTemporadas(
+        Array.isArray(opciones?.temporadas) ? opciones.temporadas : []
+      )
+      setPuntosAhorro(Number(resumen.metricas.puntosPorAhorro))
+      setPuntosProducto(Number(resumen.metricas.puntosPorAbono))
+      return true
+    } catch (error) {
+      setMensaje(
+        error instanceof Error
+          ? error.message
+          : 'No fue posible consultar la información de lealtad.'
+      )
+      return false
+    } finally {
+      setCargando(false)
     }
   }, [])
+
+  useEffect(() => {
+    void cargarDatos()
+  }, [cargarDatos])
 
   const totalPuntos = clientes.reduce(
     (total, cliente) => total + cliente.puntos,
@@ -136,70 +187,65 @@ export default function ModuloLealtad({ onVolver }: Props) {
 
   const valorPuntos = totalPuntos / EQUIVALENCIA
 
-  const clientesElegibles = clientes.filter(
-    (cliente) => cliente.elegible
-  ).length
+  const clientesActivos = clientes.filter((cliente) => cliente.estado === 'Activo').length
 
   const agregarProducto = async () => {
     if (
       !nuevoProducto.nombre.trim() ||
-      !nuevoProducto.proveedor.trim() ||
-      !nuevoProducto.puntos
+      !nuevoProducto.proveedorId ||
+      !nuevoProducto.temporadaId ||
+      !nuevoProducto.puntos ||
+      !nuevoProducto.stock
     ) {
-      setMensaje('Completa todos los datos del producto.')
+      setMensaje('Completa nombre, proveedor, temporada, costo en puntos e inventario.')
       return
     }
 
     const puntos = Number(nuevoProducto.puntos)
+    const stock = Number(nuevoProducto.stock)
 
-    if (puntos <= 0 || !Number.isFinite(puntos)) {
+    if (!Number.isSafeInteger(puntos) || puntos <= 0) {
       setMensaje('Los puntos deben ser mayores que cero.')
       return
     }
+    if (!Number.isSafeInteger(stock) || stock < 0) {
+      setMensaje('El inventario debe ser un número entero igual o mayor que cero.')
+      return
+    }
 
+    setProcesando(true)
     try {
-      const respuesta = await fetch(getApiUrl('/api/admin/catalogos/item'), {
+      const respuesta = await fetch(getApiUrl('/api/lealtad/catalogo'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           nombre: nuevoProducto.nombre.trim(),
-          descripcion: `Recompensa de temporada ${nuevoProducto.temporada}`,
+          descripcion: nuevoProducto.descripcion.trim(),
+          proveedorId: nuevoProducto.proveedorId,
+          temporadaId: nuevoProducto.temporadaId,
           puntos,
-          stock: 25,
+          stock,
         }),
       })
-      const data = await respuesta.json()
+      const data = await respuesta.json().catch(() => ({}))
       if (!respuesta.ok) throw new Error(data.error || 'No se pudo crear el producto.')
 
-      const item = data.item
-      setProductos((actuales) => [
-        ...actuales,
-        {
-          id: String(item.id),
-          nombre: item.name,
-          temporada: nuevoProducto.temporada,
-          proveedor: nuevoProducto.proveedor.trim(),
-          puntos: Number(item.points_cost),
-          estado: 'Disponible',
-        },
-      ])
+      if (!(await cargarDatos())) return
       setNuevoProducto({
         nombre: '',
-        temporada: 'Navidad',
-        proveedor: '',
+        descripcion: '',
+        temporadaId: '',
+        proveedorId: '',
         puntos: '',
+        stock: '25',
       })
       setMostrarProducto(false)
-      setMensaje('Producto agregado correctamente.')
+      setMensaje('Recompensa registrada correctamente.')
     } catch (error) {
       setMensaje(error instanceof Error ? error.message : 'No se pudo crear el producto.')
+    } finally {
+      setProcesando(false)
     }
-  }
-
-  const eliminarProducto = (id: string) => {
-    setProductos((actuales) =>
-      actuales.filter((producto) => producto.id !== id)
-    )
   }
 
   const canjearProducto = async (clienteId: string, productoId: string) => {
@@ -208,7 +254,7 @@ export default function ModuloLealtad({ onVolver }: Props) {
 
     if (!cliente || !producto) return
 
-    if (producto.estado !== 'Disponible') {
+    if (producto.estado !== 'Disponible' || producto.stock < 1) {
       setMensaje('Este producto no está disponible.')
       return
     }
@@ -218,6 +264,7 @@ export default function ModuloLealtad({ onVolver }: Props) {
       return
     }
 
+    setProcesando(true)
     try {
       const respuesta = await fetch(getApiUrl('/api/lealtad/canjear'), {
         method: 'POST',
@@ -227,33 +274,15 @@ export default function ModuloLealtad({ onVolver }: Props) {
           catalogItemId: productoId,
         }),
       })
-      const data = await respuesta.json()
+      const data = await respuesta.json().catch(() => ({}))
       if (!respuesta.ok) throw new Error(data.error || 'No se pudo realizar el canje.')
 
-      const puntosRestantes = Number(data.puntosRestantes)
-      setClientes((actuales) =>
-        actuales.map((c) =>
-          c.id === clienteId ? { ...c, puntos: puntosRestantes } : c
-        )
-      )
-      setProductos((actuales) =>
-        actuales.map((p) =>
-          p.id === productoId ? { ...p, estado: data.stockRestante > 0 ? 'Disponible' : 'Agotado' } : p
-        )
-      )
-      setMovimientos((actuales) => [
-        {
-          id: Date.now(),
-          cliente: cliente.nombre,
-          concepto: `Canje: ${producto.nombre}`,
-          puntos: -producto.puntos,
-          fecha: new Date().toLocaleDateString('es-MX'),
-        },
-        ...actuales,
-      ])
+      if (!(await cargarDatos())) return
       setMensaje('Canje realizado correctamente.')
     } catch (error) {
       setMensaje(error instanceof Error ? error.message : 'No se pudo realizar el canje.')
+    } finally {
+      setProcesando(false)
     }
   }
 
@@ -301,6 +330,9 @@ export default function ModuloLealtad({ onVolver }: Props) {
           </button>
         </div>
       )}
+      {cargando && (
+        <div className="ml-vacio" role="status">Cargando información de lealtad...</div>
+      )}
 
       {/* INDICADORES */}
       <section className="ml-indicadores">
@@ -341,8 +373,8 @@ export default function ModuloLealtad({ onVolver }: Props) {
             <Star size={21} />
           </div>
           <span>Clientes elegibles</span>
-          <strong>{clientesElegibles}</strong>
-          <small>Sin deuda registrada</small>
+          <strong>{clientesActivos}</strong>
+          <small>Cuentas de lealtad activas</small>
         </article>
 
       </section>
@@ -353,7 +385,7 @@ export default function ModuloLealtad({ onVolver }: Props) {
           <div>
             <span className="ml-etiqueta">RF-28 Y RF-29</span>
             <h2>Configuración de puntos</h2>
-            <p>Define las reglas de acumulación y el ajuste de interés.</p>
+            <p>Reglas de acumulación vigentes en el servidor.</p>
           </div>
           <Settings size={23} />
         </div>
@@ -361,56 +393,15 @@ export default function ModuloLealtad({ onVolver }: Props) {
         <div className="ml-config-grid">
 
           <div className="ml-config-item">
-            <label htmlFor="puntosAhorro">
-              Puntos por ahorro mensual
-            </label>
-            <div className="ml-input-sufijo">
-              <input
-                id="puntosAhorro"
-                type="number"
-                min="0"
-                value={puntosAhorro}
-                onChange={(e) => setPuntosAhorro(Math.max(0, Number(e.target.value)))}
-              />
-              <span>puntos</span>
-            </div>
-            <small>Se otorgan por mantener ahorro constante.</small>
+            <span>Puntos por ahorro</span>
+            <strong className="ml-config-valor">{puntosAhorro} puntos</strong>
+            <small>Cuota vigente consultada desde el servidor.</small>
           </div>
 
           <div className="ml-config-item">
-            <label htmlFor="puntosProducto">
-              Puntos por uso de productos
-            </label>
-            <div className="ml-input-sufijo">
-              <input
-                id="puntosProducto"
-                type="number"
-                min="0"
-                value={puntosProducto}
-                onChange={(e) => setPuntosProducto(Math.max(0, Number(e.target.value)))}
-              />
-              <span>puntos</span>
-            </div>
-            <small>Se otorgan por utilizar productos financieros.</small>
-          </div>
-
-          <div className="ml-config-item">
-            <label htmlFor="ajusteInteres">
-              Ajuste de tasa de interés
-            </label>
-            <div className="ml-input-sufijo">
-              <input
-                id="ajusteInteres"
-                type="number"
-                step="0.1"
-                value={ajusteInteres}
-                onChange={(e) => setAjusteInteres(Number(e.target.value))}
-              />
-              <span>%</span>
-            </div>
-            <small>
-              Positivo o negativo, según la política de beneficios.
-            </small>
+            <span>Puntos por abono a préstamo</span>
+            <strong className="ml-config-valor">{puntosProducto} puntos</strong>
+            <small>Cuota vigente consultada desde el servidor.</small>
           </div>
 
           <div className="ml-equivalencia">
@@ -451,9 +442,7 @@ export default function ModuloLealtad({ onVolver }: Props) {
                 <tr>
                   <th>Cliente</th>
                   <th>Puntos</th>
-                  <th>Ahorro mensual</th>
-                  <th>Estado de deuda</th>
-                  <th>Beneficio</th>
+                  <th>Estado de lealtad</th>
                 </tr>
               </thead>
 
@@ -463,12 +452,8 @@ export default function ModuloLealtad({ onVolver }: Props) {
                     <td><strong>{cliente.nombre}</strong></td>
                     <td>{cliente.puntos}</td>
                     <td>
-                      ${cliente.ahorroMensual.toLocaleString('es-MX')}
-                    </td>
-                    <td>{cliente.estadoDeuda}</td>
-                    <td>
-                      <span className={cliente.elegible ? 'ml-estado ml-estado--activo' : 'ml-estado ml-estado--pendiente'}>
-                        {cliente.elegible ? 'Elegible' : 'En revisión'}
+                      <span className={cliente.estado === 'Activo' ? 'ml-estado ml-estado--activo' : 'ml-estado ml-estado--pendiente'}>
+                        {cliente.estado}
                       </span>
                     </td>
                   </tr>
@@ -492,6 +477,7 @@ export default function ModuloLealtad({ onVolver }: Props) {
             type="button"
             className="ml-boton-principal"
             onClick={() => setMostrarProducto(!mostrarProducto)}
+            disabled={cargando || procesando}
           >
             <Plus size={17} />
             Agregar producto
@@ -501,6 +487,12 @@ export default function ModuloLealtad({ onVolver }: Props) {
         {mostrarProducto && (
           <div className="ml-formulario">
             <h3>Nuevo producto de catálogo</h3>
+            {(proveedores.length === 0 || temporadas.length === 0) && (
+              <div className="ml-mensaje" role="status">
+                Registra al menos un proveedor activo y una temporada para
+                vincular la recompensa en el catálogo.
+              </div>
+            )}
 
             <div className="ml-form-grid">
               <label>
@@ -520,34 +512,41 @@ export default function ModuloLealtad({ onVolver }: Props) {
               <label>
                 Temporada
                 <select
-                  value={nuevoProducto.temporada}
+                  value={nuevoProducto.temporadaId}
                   onChange={(e) =>
                     setNuevoProducto({
                       ...nuevoProducto,
-                      temporada: e.target.value,
+                      temporadaId: e.target.value,
                     })
                   }
                 >
-                  <option>Navidad</option>
-                  <option>Verano</option>
-                  <option>Regreso a clases</option>
-                  <option>Día de las madres</option>
-                  <option>Temporada especial</option>
+                  <option value="">Selecciona temporada</option>
+                  {temporadas.map((temporada) => (
+                    <option key={temporada.id} value={temporada.id}>
+                      {temporada.nombre}{temporada.activa ? '' : ' (borrador)'}
+                    </option>
+                  ))}
                 </select>
               </label>
 
               <label>
                 Proveedor
-                <input
-                  value={nuevoProducto.proveedor}
+                <select
+                  value={nuevoProducto.proveedorId}
                   onChange={(e) =>
                     setNuevoProducto({
                       ...nuevoProducto,
-                      proveedor: e.target.value,
+                      proveedorId: e.target.value,
                     })
                   }
-                  placeholder="Nombre del proveedor"
-                />
+                >
+                  <option value="">Selecciona proveedor</option>
+                  {proveedores.map((proveedor) => (
+                    <option key={proveedor.id} value={proveedor.id}>
+                      {proveedor.nombre}
+                    </option>
+                  ))}
+                </select>
               </label>
 
               <label>
@@ -565,6 +564,37 @@ export default function ModuloLealtad({ onVolver }: Props) {
                   placeholder="Ej. 500"
                 />
               </label>
+
+              <label>
+                Existencias
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={nuevoProducto.stock}
+                  onChange={(e) =>
+                    setNuevoProducto({
+                      ...nuevoProducto,
+                      stock: e.target.value,
+                    })
+                  }
+                />
+              </label>
+
+              <label>
+                Descripción (opcional)
+                <input
+                  maxLength={500}
+                  value={nuevoProducto.descripcion}
+                  onChange={(e) =>
+                    setNuevoProducto({
+                      ...nuevoProducto,
+                      descripcion: e.target.value,
+                    })
+                  }
+                  placeholder="Descripción de la recompensa"
+                />
+              </label>
             </div>
 
             <div className="ml-form-acciones">
@@ -572,6 +602,7 @@ export default function ModuloLealtad({ onVolver }: Props) {
                 type="button"
                 className="ml-boton-secundario"
                 onClick={() => setMostrarProducto(false)}
+                disabled={procesando}
               >
                 Cancelar
               </button>
@@ -579,8 +610,9 @@ export default function ModuloLealtad({ onVolver }: Props) {
                 type="button"
                 className="ml-boton-principal"
                 onClick={agregarProducto}
+                disabled={procesando || proveedores.length === 0 || temporadas.length === 0}
               >
-                Guardar producto
+                {procesando ? 'Guardando...' : 'Guardar producto'}
               </button>
             </div>
           </div>
@@ -613,21 +645,13 @@ export default function ModuloLealtad({ onVolver }: Props) {
                   <p>Proveedor: {producto.proveedor}</p>
 
                   <strong>{producto.puntos} puntos</strong>
+                  <p>Existencias: {producto.stock}</p>
                 </div>
 
                 <div className="ml-producto-acciones">
-                  <span className="ml-estado ml-estado--activo">
-                    Disponible
+                  <span className={`ml-estado ${producto.estado === 'Disponible' ? 'ml-estado--activo' : 'ml-estado--pendiente'}`}>
+                    {producto.estado}
                   </span>
-
-                  <button
-                    type="button"
-                    className="ml-boton-eliminar"
-                    onClick={() => eliminarProducto(producto.id)}
-                    aria-label={`Eliminar ${producto.nombre}`}
-                  >
-                    <Trash2 size={16} />
-                  </button>
                 </div>
               </article>
             ))}
@@ -668,7 +692,7 @@ export default function ModuloLealtad({ onVolver }: Props) {
                         key={producto.id}
                         type="button"
                         className="ml-boton-secundario"
-                        disabled={cliente.puntos < producto.puntos}
+                        disabled={procesando || cliente.puntos < producto.puntos}
                         onClick={() => canjearProducto(cliente.id, producto.id)}
                       >
                         Canjear {producto.nombre}
@@ -695,7 +719,7 @@ export default function ModuloLealtad({ onVolver }: Props) {
         {movimientos.length === 0 ? (
           <div className="ml-vacio">
             <Clock size={32} />
-            <p>No hay movimientos registrados.</p>
+            <p>{cargando ? 'Cargando movimientos...' : 'No hay movimientos registrados.'}</p>
           </div>
         ) : (
           <div className="ml-tabla-contenedor">
