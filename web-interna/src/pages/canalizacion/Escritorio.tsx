@@ -28,9 +28,13 @@ import MensajesDuda from "./MensajesDuda";
 import {
   fetchClientes,
   fetchSolicitudes,
+  fetchActividades,
+  fetchNotificacionesEscritorio,
   registrarClienteApi,
   registrarSolicitudApi,
+  type ActividadItem,
   type DatosRegistroCliente,
+  type NotificacionEscritorio,
 } from "../../services/escritorio";
 
 import "./Escritorio.css";
@@ -48,6 +52,7 @@ export type Modulo =
 export type Cliente = {
   id: number;
   nombre: string;
+  customerNumber?: string;
   correo: string;
   telefono: string;
   cuenta: string;
@@ -67,14 +72,20 @@ export type Cliente = {
 
 export type Solicitud = {
   id: number;
+  folio?: string;
   cliente: string;
   producto: string;
   monto: number;
   plazo: string;
   fecha: string;
   estado: string;
+  estadoCodigo?: string;
+  origen?: "loan" | "product";
+  tipoProducto?: string;
   ingresos?: number;
   motivo?: string;
+  realizadoPor?: string;
+  puestoActor?: string;
 };
 
 /**
@@ -112,30 +123,52 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
 
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [solicitudes, setSolicitudes] = useState<Solicitud[]>([]);
+  const [actividades, setActividades] = useState<ActividadItem[]>([]);
+  const [errorActividad, setErrorActividad] = useState<string | null>(null);
+  const [notificaciones, setNotificaciones] = useState<NotificacionEscritorio[]>([]);
+  const [errorNotificaciones, setErrorNotificaciones] = useState<string | null>(null);
+  const [notificacionesAbiertas, setNotificacionesAbiertas] = useState(false);
 
   const [productoInicial, setProductoInicial] = useState("");
   const [productoInicialId, setProductoInicialId] = useState<number | null>(null);
   const [clienteInicial, setClienteInicial] = useState<Cliente | null>(null);
   const [abrirModalDirecto, setAbrirModalDirecto] = useState(false);
 
+  const cargarActividad = async () => {
+    try {
+      setActividades(await fetchActividades());
+      setErrorActividad(null);
+    } catch (error) {
+      setErrorActividad(
+        error instanceof Error ? error.message : "No se pudo cargar la actividad."
+      );
+    }
+  };
+
   // Cargar clientes y solicitudes desde el backend.
   useEffect(() => {
     let montado = true;
 
     async function cargarDatos() {
-      try {
-        const [listaClientes, listaSolicitudes] = await Promise.all([
-          fetchClientes(),
-          fetchSolicitudes(),
-        ]);
-
-        if (!montado) return;
-
-        setClientes(listaClientes);
-        setSolicitudes(listaSolicitudes);
-      } catch (error) {
-        console.error("No se pudieron cargar los datos iniciales:", error);
+      const [resultadoClientes, resultadoSolicitudes] = await Promise.allSettled([
+        fetchClientes(),
+        fetchSolicitudes(),
+      ]);
+      if (!montado) return;
+      if (resultadoClientes.status === "fulfilled") {
+        setClientes(resultadoClientes.value);
+      } else {
+        console.error("No se pudieron cargar los socios:", resultadoClientes.reason);
       }
+      if (resultadoSolicitudes.status === "fulfilled") {
+        setSolicitudes(resultadoSolicitudes.value);
+      } else {
+        console.error(
+          "No se pudieron cargar las solicitudes:",
+          resultadoSolicitudes.reason
+        );
+      }
+      await cargarActividad();
     }
 
     void cargarDatos();
@@ -143,6 +176,28 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
     return () => {
       montado = false;
     };
+  }, []);
+
+  const cargarNotificaciones = async () => {
+    try {
+      const avisos = await fetchNotificacionesEscritorio();
+      setNotificaciones(avisos);
+      setErrorNotificaciones(null);
+    } catch (error) {
+      setErrorNotificaciones(
+        error instanceof Error
+          ? error.message
+          : "No se pudieron cargar las notificaciones."
+      );
+    }
+  };
+
+  useEffect(() => {
+    void cargarNotificaciones();
+    const timer = window.setInterval(() => {
+      void cargarNotificaciones();
+    }, 60_000);
+    return () => window.clearInterval(timer);
   }, []);
 
   const cambiarModulo = (modulo: Modulo) => {
@@ -153,6 +208,7 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
     setProductoInicial("");
     setProductoInicialId(null);
     setClienteInicial(null);
+    setNotificacionesAbiertas(false);
   };
 
   // Registrar un cliente.
@@ -167,6 +223,7 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
       }
 
       setClientes((actuales) => [creado, ...actuales]);
+      await cargarActividad();
       cambiarModulo("Clientes");
     } catch (error) {
       console.error("No se pudo registrar el cliente:", error);
@@ -186,6 +243,7 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
       }
 
       setSolicitudes((actuales) => [creada, ...actuales]);
+      await cargarActividad();
       cambiarModulo("Solicitudes");
     } catch (error) {
       console.error("Error al registrar la solicitud:", error);
@@ -222,6 +280,7 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
           <Inicio
             clientes={clientes}
             solicitudes={solicitudes}
+            actividades={actividades}
             onNavigate={cambiarModulo}
           />
         );
@@ -272,8 +331,8 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
       case "Actividad":
         return (
           <Actividad
-            clientes={clientes}
-            solicitudes={solicitudes}
+            actividades={actividades}
+            error={errorActividad}
           />
         );
 
@@ -420,14 +479,90 @@ function Escritorio({ onLogout }: EscritorioProps = {}) {
                 <MessageSquare size={19} />
               </button>
 
-              <button
-                className="es-icon-button es-notification"
-                title="Notificaciones"
-                aria-label="Notificaciones"
-              >
-                <Bell size={19} />
-                <span />
-              </button>
+              <div style={{ position: "relative" }}>
+                <button
+                  type="button"
+                  className="es-icon-button es-notification"
+                  title="Notificaciones"
+                  aria-label={`Notificaciones: ${notificaciones.length}`}
+                  aria-expanded={notificacionesAbiertas}
+                  onClick={() => {
+                    setNotificacionesAbiertas((abiertas) => !abiertas);
+                    void cargarNotificaciones();
+                  }}
+                >
+                  <Bell size={19} />
+                  {notificaciones.length > 0 && (
+                    <span className="es-notification-count">
+                      {notificaciones.length > 99 ? "99+" : notificaciones.length}
+                    </span>
+                  )}
+                </button>
+                {notificacionesAbiertas && (
+                  <div
+                    role="dialog"
+                    aria-label="Avisos recientes"
+                    style={{
+                      position: "absolute",
+                      top: "48px",
+                      right: 0,
+                      zIndex: 1100,
+                      width: "min(360px, calc(100vw - 32px))",
+                      maxHeight: "420px",
+                      overflowY: "auto",
+                      padding: "12px",
+                      background: "#ffffff",
+                      color: "#1f2937",
+                      border: "1px solid #e5e7eb",
+                      borderRadius: "12px",
+                      boxShadow: "0 12px 28px rgba(0,0,0,.18)",
+                    }}
+                  >
+                    <strong style={{ display: "block", margin: "4px 6px 10px" }}>
+                      Avisos recientes
+                    </strong>
+                    {errorNotificaciones && (
+                      <p role="alert" style={{ color: "#b91c1c", fontSize: "13px" }}>
+                        {errorNotificaciones}
+                      </p>
+                    )}
+                    {!errorNotificaciones && notificaciones.length === 0 && (
+                      <p style={{ margin: "8px 6px", color: "#6b7280", fontSize: "13px" }}>
+                        No hay dudas pendientes ni dictámenes recientes.
+                      </p>
+                    )}
+                    {notificaciones.map((aviso) => (
+                      <button
+                        key={aviso.id}
+                        type="button"
+                        onClick={() => cambiarModulo(aviso.modulo)}
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          padding: "10px",
+                          marginTop: "6px",
+                          textAlign: "left",
+                          color: "#1f2937",
+                          background: "#f9fafb",
+                          border: "1px solid #e5e7eb",
+                          borderRadius: "8px",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <strong style={{ display: "block", fontSize: "13px" }}>
+                          {aviso.titulo}
+                        </strong>
+                        <span style={{ display: "block", marginTop: "3px", fontSize: "12px" }}>
+                          {aviso.cliente} · {aviso.detalle}
+                        </span>
+                        <time style={{ display: "block", marginTop: "5px", fontSize: "11px", color: "#6b7280" }}>
+                          {new Date(aviso.fecha).toLocaleString("es-MX")}
+                        </time>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               <div className="es-profile">
                 <div className="es-avatar">E</div>

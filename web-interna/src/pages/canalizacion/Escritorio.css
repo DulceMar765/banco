@@ -434,17 +434,22 @@ body {
   background: rgba(255, 255, 255, 0.8);
 }
 
-.es-notification span {
+.es-notification .es-notification-count {
   position: absolute;
-  top: 7px;
-  right: 8px;
-
-  width: 8px;
-  height: 8px;
-
+  top: -3px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: var(--es-naranja);
   border: 2px solid var(--es-gris);
   border-radius: 50%;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
 }
 
 .es-profile {

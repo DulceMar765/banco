@@ -28,16 +28,22 @@ type SolicitudSeguimiento = {
   fecha?: unknown;
   fechaEnvio?: unknown;
   estado?: unknown;
+  estadoCodigo?: unknown;
   observaciones?: unknown;
   motivo?: unknown;
+  realizadoPor?: unknown;
+  puestoActor?: unknown;
 };
 
 type EstadoSolicitud =
   | "pendiente"
   | "revision"
-  | "autorizada"
+  | "aprobadaPendiente"
+  | "desembolsada"
   | "rechazada"
-  | "correcciones";
+  | "cancelada"
+  | "correcciones"
+  | "desconocido";
 
 type FiltroEstado = "todas" | EstadoSolicitud;
 
@@ -48,10 +54,12 @@ type SeguimientoProps = {
 
 const filtros: { id: FiltroEstado; nombre: string }[] = [
   { id: "todas", nombre: "Todas" },
-  { id: "pendiente", nombre: "Pendientes" },
+  { id: "pendiente", nombre: "Enviada / Pendiente" },
   { id: "revision", nombre: "En revisión" },
-  { id: "autorizada", nombre: "Autorizadas" },
+  { id: "aprobadaPendiente", nombre: "Aprobada · Pendiente de desembolso" },
+  { id: "desembolsada", nombre: "Desembolsada" },
   { id: "rechazada", nombre: "Rechazadas" },
+  { id: "cancelada", nombre: "Canceladas" },
   { id: "correcciones", nombre: "Correcciones" },
 ];
 
@@ -72,26 +80,48 @@ const obtenerTexto = (valor: unknown, alternativo = "No disponible"): string => 
   return alternativo;
 };
 
-const normalizarEstado = (estado: unknown): EstadoSolicitud => {
-  const valor = obtenerTexto(estado, "pendiente")
+const normalizarEstado = (estado: unknown, estadoCodigo?: unknown): EstadoSolicitud => {
+  const codigo = obtenerTexto(estadoCodigo, "")
+    .toUpperCase()
+    .trim();
+  const porCodigo: Record<string, EstadoSolicitud> = {
+    DRAFT: "pendiente",
+    SUBMITTED: "pendiente",
+    UNDER_REVIEW: "revision",
+    IN_REVIEW: "revision",
+    APPROVED: "aprobadaPendiente",
+    DISBURSED: "desembolsada",
+    REJECTED: "rechazada",
+    CANCELLED: "cancelada",
+  };
+  if (porCodigo[codigo]) return porCodigo[codigo];
+
+  const valor = obtenerTexto(estado, "")
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[\s-]+/g, "_");
 
-  if (
-    ["autorizada", "autorizado", "aprobada", "aprobado"].includes(valor)
-  ) {
-    return "autorizada";
+  if (valor.includes("desembols")) return "desembolsada";
+  if (valor.includes("pendiente_de_desembolso")) return "aprobadaPendiente";
+  if (["enviada_/_pendiente", "pendiente", "draft", "submitted"].includes(valor)) {
+    return "pendiente";
+  }
+  if (["aprobada", "aprobado", "approved"].includes(valor)) {
+    return "aprobadaPendiente";
   }
 
-  if (["rechazada", "rechazado"].includes(valor)) {
+  if (["rechazada", "rechazado", "rejected"].includes(valor)) {
     return "rechazada";
+  }
+  if (["cancelada", "cancelado", "cancelled"].includes(valor)) {
+    return "cancelada";
   }
 
   if (
     [
       "revision",
+      "in_review",
       "en_revision",
       "en_proceso",
       "en_revision_supervisor",
@@ -112,15 +142,21 @@ const normalizarEstado = (estado: unknown): EstadoSolicitud => {
     return "correcciones";
   }
 
-  return "pendiente";
+  if (["activo", "inactivo", "suspendido", "inactive", "blocked"].includes(valor)) {
+    return "desconocido";
+  }
+  return "desconocido";
 };
 
 const nombresEstado: Record<EstadoSolicitud, string> = {
-  pendiente: "Pendiente",
+  pendiente: "Enviada / Pendiente",
   revision: "En revisión",
-  autorizada: "Autorizada",
+  aprobadaPendiente: "Aprobada · Pendiente de desembolso",
+  desembolsada: "Desembolsada",
   rechazada: "Rechazada",
+  cancelada: "Cancelada",
   correcciones: "Correcciones",
+  desconocido: "Estado no reconocido",
 };
 
 const formatoMoneda = (valor: unknown) => {
@@ -168,7 +204,10 @@ export default function Seguimiento({
     return solicitudes.map((solicitud, index) => ({
       ...solicitud,
       clave: solicitud.id ?? `solicitud-${index}`,
-      estadoNormalizado: normalizarEstado(solicitud.estado),
+      estadoNormalizado: normalizarEstado(
+        solicitud.estado,
+        solicitud.estadoCodigo
+      ),
       nombreCliente: obtenerTexto(solicitud.cliente),
       nombreProducto: obtenerTexto(solicitud.producto),
       folioVisible: obtenerTexto(
@@ -210,14 +249,21 @@ export default function Seguimiento({
   ).length;
 
   const autorizadas = solicitudesPreparadas.filter(
-    (s) => s.estadoNormalizado === "autorizada"
+    (s) => s.estadoNormalizado === "aprobadaPendiente"
+  ).length;
+
+  const desembolsadas = solicitudesPreparadas.filter(
+    (s) => s.estadoNormalizado === "desembolsada"
   ).length;
 
   const obtenerIconoEstado = (estado: EstadoSolicitud) => {
     switch (estado) {
-      case "autorizada":
+      case "aprobadaPendiente":
+      case "desembolsada":
         return <CheckCircle2 size={13} />;
       case "rechazada":
+      case "cancelada":
+      case "desconocido":
         return <XCircle size={13} />;
       case "revision":
         return <Clock3 size={13} />;
@@ -289,8 +335,18 @@ export default function Seguimiento({
             <CheckCircle2 size={21} />
           </div>
           <div className="es-stat-content">
-            <span>Autorizadas</span>
+            <span>Aprobada · Pendiente de desembolso</span>
             <strong>{autorizadas}</strong>
+          </div>
+        </div>
+
+        <div className="es-stat-card">
+          <div className="es-stat-icon seg-stat-green">
+            <CheckCircle2 size={21} />
+          </div>
+          <div className="es-stat-content">
+            <span>Desembolsadas</span>
+            <strong>{desembolsadas}</strong>
           </div>
         </div>
       </div>
@@ -527,7 +583,7 @@ export default function Seguimiento({
                               )}
 
                               {/* Aviso de restricción de desembolso para autorizadas */}
-                              {solicitud.estadoNormalizado === "autorizada" && (
+                              {solicitud.estadoNormalizado === "aprobadaPendiente" && (
                                 <div
                                   style={{
                                     marginTop: "12px",
