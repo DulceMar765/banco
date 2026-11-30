@@ -171,6 +171,99 @@
   color: #6a987a;
 }
 
+.ml-solicitudes-puntos {
+  display: grid;
+  gap: 12px;
+}
+
+.ml-solicitud-puntos {
+  padding: 16px;
+  border: 1px solid #e6ede7;
+  border-radius: 12px;
+  background: #fbfdfb;
+}
+
+.ml-solicitud-puntos-cabecera {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.ml-solicitud-puntos-cabecera > div {
+  display: grid;
+  gap: 5px;
+}
+
+.ml-solicitud-puntos-cabecera strong {
+  color: #244b38;
+  font-size: 14px;
+}
+
+.ml-solicitud-puntos-cabecera span:not(.ml-estado) {
+  color: #829087;
+  font-size: 11px;
+}
+
+.ml-solicitud-puntos-descripcion,
+.ml-solicitud-puntos-respuesta p {
+  margin: 12px 0;
+  color: #52675b;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-line;
+}
+
+.ml-solicitud-puntos-acciones {
+  display: grid;
+  justify-items: end;
+  gap: 10px;
+}
+
+.ml-solicitud-puntos-acciones textarea {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+  padding: 11px;
+  color: #263b32;
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid #dce8df;
+  border-radius: 9px;
+}
+
+.ml-solicitud-puntos-acciones textarea:focus-visible,
+.ml-solicitud-puntos-acciones button:focus-visible {
+  outline: 3px solid rgba(40, 115, 79, 0.25);
+  outline-offset: 2px;
+}
+
+.ml-solicitud-puntos-respuesta {
+  padding: 11px 13px;
+  background: #e8f4eb;
+  border-radius: 9px;
+}
+
+.ml-solicitud-puntos-respuesta strong {
+  color: #286644;
+  font-size: 12px;
+}
+
+.ml-solicitud-puntos-respuesta p {
+  margin-bottom: 0;
+}
+
+.ml-solicitudes-puntos-nota {
+  margin: 14px 0 0;
+  padding: 11px 13px;
+  color: #80633f;
+  font-size: 11px;
+  line-height: 1.6;
+  background: #fff8eb;
+  border: 1px solid #f5e4c6;
+  border-radius: 9px;
+}
+
 .ml-config-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -303,7 +303,7 @@ lealtadRouter.get('/catalogo', async (req: Request, res: Response) => {
     const resultado = items.map((item) => ({
       id: item.id.toString(),
       nombre: item.name,
-      puntosRequeridos: Number(item.points_cost),
+      puntosRequeridos: item.points_cost.toString(),
       valorPesos: Number(item.points_cost) / PROJECT_PARAMETERS.LOYALTY.POINTS_PER_PESO_REDEMPTION,
       proveedor: item.suppliers?.name || 'Proveedor Aliado',
       temporada: item.catalog_seasons?.name || 'Sin temporada',

@@ -54,6 +54,17 @@ type Movimiento = {
   fecha: string
 }
 
+type SolicitudPuntos = {
+  id: number
+  cliente: string
+  categoria: string
+  asunto: string
+  descripcion: string
+  respuesta: string
+  fecha: string
+  estado: 'Pendiente' | 'Atendida'
+}
+
 type Props = {
   onVolver: () => void
 }
@@ -66,6 +77,8 @@ export default function ModuloLealtad({ onVolver }: Props) {
   const [movimientos, setMovimientos] = useState<Movimiento[]>([])
   const [proveedores, setProveedores] = useState<Proveedor[]>([])
   const [temporadas, setTemporadas] = useState<Temporada[]>([])
+  const [solicitudesPuntos, setSolicitudesPuntos] = useState<SolicitudPuntos[]>([])
+  const [respuestasSolicitudes, setRespuestasSolicitudes] = useState<Record<number, string>>({})
 
   const [puntosAhorro, setPuntosAhorro] = useState(0)
   const [puntosProducto, setPuntosProducto] = useState(0)
@@ -179,6 +192,82 @@ export default function ModuloLealtad({ onVolver }: Props) {
   useEffect(() => {
     void cargarDatos()
   }, [cargarDatos])
+
+  useEffect(() => {
+    let activo = true
+    fetch(getApiUrl('/api/admin/dudas'))
+      .then(async (respuesta) => {
+        const datos = await respuesta.json().catch(() => ({}))
+        if (!respuesta.ok || !Array.isArray(datos)) {
+          throw new Error(datos.error || 'No fue posible consultar las solicitudes de puntos.')
+        }
+        return datos.filter((solicitud: SolicitudPuntos) =>
+          solicitud.categoria === 'Beneficios y promociones' &&
+          solicitud.asunto.startsWith('Solicitud ')
+        )
+      })
+      .then((solicitudes) => {
+        if (activo) setSolicitudesPuntos(solicitudes)
+      })
+      .catch((error) => {
+        if (activo) {
+          setMensaje(
+            error instanceof Error
+              ? error.message
+              : 'No fue posible consultar las solicitudes de puntos.'
+          )
+        }
+      })
+
+    return () => {
+      activo = false
+    }
+  }, [])
+
+  const responderSolicitudPuntos = async (solicitud: SolicitudPuntos) => {
+    const respuesta = respuestasSolicitudes[solicitud.id]?.trim()
+    if (!respuesta) {
+      setMensaje('Escribe la resolución del supervisor antes de responder.')
+      return
+    }
+
+    setProcesando(true)
+    try {
+      const res = await fetch(
+        getApiUrl(`/api/admin/dudas/${solicitud.id}/responder`),
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ respuesta }),
+        }
+      )
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.error || 'No se pudo guardar la resolución.')
+      }
+
+      setSolicitudesPuntos((actuales) =>
+        actuales.map((actual) =>
+          actual.id === solicitud.id
+            ? { ...actual, respuesta, estado: 'Atendida' }
+            : actual
+        )
+      )
+      setRespuestasSolicitudes((actuales) => ({
+        ...actuales,
+        [solicitud.id]: '',
+      }))
+      setMensaje('Resolución registrada. El sistema no descontó puntos ni realizó un abono contable.')
+    } catch (error) {
+      setMensaje(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo guardar la resolución.'
+      )
+    } finally {
+      setProcesando(false)
+    }
+  }
 
   const totalPuntos = clientes.reduce(
     (total, cliente) => total + cliente.puntos,
@@ -333,6 +422,76 @@ export default function ModuloLealtad({ onVolver }: Props) {
       {cargando && (
         <div className="ml-vacio" role="status">Cargando información de lealtad...</div>
       )}
+
+      <section className="ml-panel">
+        <div className="ml-panel-titulo">
+          <div>
+            <span className="ml-etiqueta">REVISIÓN DE SUPERVISIÓN</span>
+            <h2>Solicitudes de uso de puntos</h2>
+            <p>Revisa y responde solicitudes de reducción de tasa o abono a cuenta.</p>
+          </div>
+          <Clock size={23} />
+        </div>
+
+        {solicitudesPuntos.length === 0 ? (
+          <div className="ml-vacio">
+            <Gift size={32} />
+            <p>No hay solicitudes de uso de puntos pendientes.</p>
+          </div>
+        ) : (
+          <div className="ml-solicitudes-puntos">
+            {solicitudesPuntos.map((solicitud) => (
+              <article className="ml-solicitud-puntos" key={solicitud.id}>
+                <div className="ml-solicitud-puntos-cabecera">
+                  <div>
+                    <strong>{solicitud.asunto}</strong>
+                    <span>{solicitud.cliente} · {solicitud.fecha}</span>
+                  </div>
+                  <span className={`ml-estado ${solicitud.estado === 'Pendiente' ? 'ml-estado--pendiente' : 'ml-estado--activo'}`}>
+                    {solicitud.estado}
+                  </span>
+                </div>
+                <p className="ml-solicitud-puntos-descripcion">{solicitud.descripcion}</p>
+                {solicitud.respuesta ? (
+                  <div className="ml-solicitud-puntos-respuesta">
+                    <strong>Resolución registrada</strong>
+                    <p>{solicitud.respuesta}</p>
+                  </div>
+                ) : (
+                  <div className="ml-solicitud-puntos-acciones">
+                    <textarea
+                      value={respuestasSolicitudes[solicitud.id] || ''}
+                      onChange={(event) =>
+                        setRespuestasSolicitudes((actuales) => ({
+                          ...actuales,
+                          [solicitud.id]: event.target.value,
+                        }))
+                      }
+                      rows={3}
+                      maxLength={2000}
+                      placeholder="Escribe la resolución o los pasos para continuar..."
+                      aria-label={`Resolución para la solicitud de ${solicitud.cliente}`}
+                    />
+                    <button
+                      type="button"
+                      className="ml-boton-principal"
+                      onClick={() => responderSolicitudPuntos(solicitud)}
+                      disabled={procesando}
+                    >
+                      {procesando ? 'Guardando...' : 'Registrar resolución'}
+                    </button>
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+        <p className="ml-solicitudes-puntos-nota">
+          La resolución queda registrada y notificada al socio. No se descuentan puntos
+          ni se abona saldo automáticamente; el descuento de tasa requiere equivalencia
+          autorizada y el abono debe completarse por el flujo contable correspondiente.
+        </p>
+      </section>
 
       {/* INDICADORES */}
       <section className="ml-indicadores">

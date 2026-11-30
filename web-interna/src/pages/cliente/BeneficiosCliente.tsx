@@ -13,9 +13,14 @@ import {
   ShoppingBag,
   ShieldCheck,
   TrendingUp,
+  X,
+  LoaderCircle,
+  CheckCircle2,
+  AlertCircle,
+  Send,
 } from "lucide-react";
 
-import { fetchSocio } from "../../services/auth";
+import { fetchSocio, getSesionActual } from "../../services/auth";
 import "./BeneficiosCliente.css";
 
 type CategoriaBeneficio =
@@ -24,13 +29,70 @@ type CategoriaBeneficio =
   | "Descuentos"
   | "Promociones";
 
+type ProductoCanje = {
+  id: string;
+  nombre: string;
+  puntosRequeridos: string;
+  proveedor: string;
+  temporada: string;
+  stock: number;
+  disponible: boolean;
+};
+
+type CuentaSocio = {
+  id: string;
+  numero: string;
+  saldo: number;
+  estado: string;
+};
+
+type PrestamoSocio = {
+  id: string;
+  numero: string;
+  nombre: string;
+  estado: string;
+};
+
+type ModalUso = "intereses" | "canje" | null;
+type OpcionCanje = "productos" | "saldo";
+
+function puntosEnPesos(puntos: string): string {
+  if (!/^\d+$/.test(puntos)) return "0.00";
+  const cantidad = BigInt(puntos);
+  const pesos = cantidad / BigInt(100);
+  const centavos = (cantidad % BigInt(100)).toString().padStart(2, "0");
+  return `${pesos.toLocaleString("es-MX")}.${centavos}`;
+}
+
+function formatearPuntos(puntos: string): string {
+  return /^\d+$/.test(puntos) ? BigInt(puntos).toLocaleString("es-MX") : "0";
+}
+
+function formatearMxn(valor: string): string {
+  const [pesosRaw, centavosRaw = "00"] = valor.split(".");
+  if (!/^\d+$/.test(pesosRaw)) return "0.00";
+  return `${BigInt(pesosRaw).toLocaleString("es-MX")}.${centavosRaw.padEnd(2, "0").slice(0, 2)}`;
+}
+
 export default function BeneficiosCliente() {
   const [categoriaActiva, setCategoriaActiva] =
     useState<CategoriaBeneficio>("Todos");
+  const [modalUso, setModalUso] = useState<ModalUso>(null);
+  const [opcionCanje, setOpcionCanje] = useState<OpcionCanje>("productos");
+  const [catalogoPuntos, setCatalogoPuntos] = useState<ProductoCanje[]>([]);
+  const [cuentasSocio, setCuentasSocio] = useState<CuentaSocio[]>([]);
+  const [prestamosSocio, setPrestamosSocio] = useState<PrestamoSocio[]>([]);
+  const [cuentaSeleccionada, setCuentaSeleccionada] = useState("");
+  const [prestamoSeleccionado, setPrestamoSeleccionado] = useState("");
+  const [puntosSolicitados, setPuntosSolicitados] = useState("");
+  const [cargandoUso, setCargandoUso] = useState(false);
+  const [enviandoSolicitud, setEnviandoSolicitud] = useState(false);
+  const [errorUso, setErrorUso] = useState("");
+  const [resultadoUso, setResultadoUso] = useState("");
 
   const [datosBeneficios, setDatosBeneficios] = useState<{
-    puntosActuales: number;
-    valorEnEfectivoMxn: number;
+    puntosActuales: string;
+    valorEnEfectivoMxn: string;
     reglaConversion: string;
     segmentosRendimiento: any[];
     beneficiosCooperativa: string[];
@@ -45,14 +107,14 @@ export default function BeneficiosCliente() {
     historialPuntos?: {
       id: string;
       concepto: string;
-      puntos: number;
+      puntos: string;
       tipo: string;
       fecha: string;
       hora: string;
     }[];
   }>({
-    puntosActuales: 0,
-    valorEnEfectivoMxn: 0,
+    puntosActuales: "0",
+    valorEnEfectivoMxn: "0.00",
     reglaConversion: "100 puntos = $1.00 MXN",
     segmentosRendimiento: [],
     beneficiosCooperativa: [],
@@ -61,21 +123,183 @@ export default function BeneficiosCliente() {
     historialPuntos: [],
   });
 
-  useEffect(() => {
-    const cargarBeneficios = async () => {
-      try {
-        const res = await fetchSocio("/api/socio/beneficios");
-        const data = await res.json();
-        if (data && !data.error) {
-          setDatosBeneficios(data);
-        }
-      } catch (err) {
-        console.error("Error al cargar beneficios:", err);
+  const cargarBeneficios = async () => {
+    try {
+      const res = await fetchSocio("/api/socio/beneficios");
+      const data = await res.json();
+      if (!res.ok || data?.error) {
+        throw new Error(data?.error || "No fue posible consultar tus puntos.");
       }
-    };
+      setDatosBeneficios(data);
+    } catch (err) {
+      console.error("Error al cargar beneficios:", err);
+      setErrorUso(
+        err instanceof Error ? err.message : "No fue posible consultar tus puntos."
+      );
+    }
+  };
 
-    cargarBeneficios();
+  useEffect(() => {
+    let activo = true;
+    fetchSocio("/api/socio/beneficios")
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok || data?.error) {
+          throw new Error(data?.error || "No fue posible consultar tus puntos.");
+        }
+        return data;
+      })
+      .then((data) => {
+        if (activo) setDatosBeneficios(data);
+      })
+      .catch((err) => {
+        console.error("Error al cargar beneficios:", err);
+        if (activo) {
+          setErrorUso(
+            err instanceof Error
+              ? err.message
+              : "No fue posible consultar tus puntos."
+          );
+        }
+      });
+
+    return () => {
+      activo = false;
+    };
   }, []);
+
+  const cargarDatosCanje = async () => {
+    setCargandoUso(true);
+    setErrorUso("");
+
+    try {
+      const [resCatalogo, resProductos] = await Promise.all([
+        fetchSocio("/api/lealtad/catalogo"),
+        fetchSocio("/api/socio/productos"),
+      ]);
+      const [catalogo, productos] = await Promise.all([
+        resCatalogo.json(),
+        resProductos.json(),
+      ]);
+
+      if (!resCatalogo.ok || catalogo?.error) {
+        throw new Error(catalogo?.error || "No fue posible cargar el catálogo.");
+      }
+      if (!resProductos.ok || productos?.error) {
+        throw new Error(productos?.error || "No fue posible cargar tus cuentas.");
+      }
+
+      setCatalogoPuntos(Array.isArray(catalogo) ? catalogo : []);
+      const cuentas = Array.isArray(productos.cuentas) ? productos.cuentas : [];
+      const cuentasActivas = cuentas.filter(
+        (cuenta: CuentaSocio) => cuenta.estado === "ACTIVE"
+      );
+      setCuentasSocio(cuentasActivas);
+      setPrestamosSocio(Array.isArray(productos.prestamos) ? productos.prestamos : []);
+      setCuentaSeleccionada((actual) =>
+        cuentasActivas.some((cuenta: CuentaSocio) => cuenta.id === actual)
+          ? actual
+          : cuentasActivas[0]?.id || ""
+      );
+      setPrestamoSeleccionado("");
+    } catch (err) {
+      setErrorUso(
+        err instanceof Error ? err.message : "No fue posible cargar las opciones."
+      );
+    } finally {
+      setCargandoUso(false);
+    }
+  };
+
+  const abrirUso = (tipo: Exclude<ModalUso, null>) => {
+    setModalUso(tipo);
+    setResultadoUso("");
+    setErrorUso("");
+    setPuntosSolicitados("");
+    setOpcionCanje("productos");
+    void cargarDatosCanje();
+  };
+
+  const enviarSolicitudPuntos = async () => {
+    setEnviandoSolicitud(true);
+    setErrorUso("");
+    setResultadoUso("");
+
+    try {
+      const payload =
+        modalUso === "intereses"
+          ? {
+              tipo: "REDUCCION_INTERESES",
+              prestamoId: prestamoSeleccionado || undefined,
+            }
+          : {
+              tipo: "ABONO_CUENTA",
+              cuentaId: cuentaSeleccionada,
+              puntos: puntosSolicitados,
+            };
+      const res = await fetchSocio("/api/socio/solicitudes-puntos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+
+      if (!res.ok || data?.error) {
+        throw new Error(data?.error || "No fue posible enviar la solicitud.");
+      }
+
+      setResultadoUso(
+        `Solicitud #${data.solicitudId} enviada al supervisor. No se descontaron puntos.`
+      );
+      setPuntosSolicitados("");
+    } catch (err) {
+      setErrorUso(
+        err instanceof Error ? err.message : "No fue posible enviar la solicitud."
+      );
+    } finally {
+      setEnviandoSolicitud(false);
+    }
+  };
+
+  const canjearProducto = async (producto: ProductoCanje) => {
+    const sesion = getSesionActual();
+    if (!sesion?.customerId) {
+      setErrorUso("No se pudo identificar tu cuenta de socio. Vuelve a iniciar sesión.");
+      return;
+    }
+
+    setEnviandoSolicitud(true);
+    setErrorUso("");
+    setResultadoUso("");
+
+    try {
+      const res = await fetchSocio("/api/lealtad/canjear", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customerId: sesion.customerId,
+          catalogItemId: producto.id,
+          quantity: 1,
+        }),
+      });
+      const data = await res.json();
+
+      if (!res.ok || data?.error) {
+        throw new Error(data?.error || "No fue posible completar el canje.");
+      }
+
+      setResultadoUso(
+        `Canje realizado. Se descontaron ${BigInt(producto.puntosRequeridos).toLocaleString("es-MX")} puntos.`
+      );
+      await Promise.all([cargarBeneficios(), cargarDatosCanje()]);
+    } catch (err) {
+      setErrorUso(
+        err instanceof Error ? err.message : "No fue posible completar el canje."
+      );
+    } finally {
+      setEnviandoSolicitud(false);
+    }
+  };
 
   const categorias: CategoriaBeneficio[] = [
     "Todos",
@@ -190,8 +414,8 @@ export default function BeneficiosCliente() {
           </p>
 
           <div className="bec-puntos-total">
-            <strong>{Number(datosBeneficios.puntosActuales).toLocaleString("es-MX")}</strong>
-            <span>puntos disponibles (${Number(datosBeneficios.valorEnEfectivoMxn).toFixed(2)} MXN)</span>
+            <strong>{formatearPuntos(datosBeneficios.puntosActuales)}</strong>
+            <span>puntos disponibles (${formatearMxn(datosBeneficios.valorEnEfectivoMxn)} MXN)</span>
           </div>
 
           <div className="bec-puntos-nota">
@@ -216,8 +440,8 @@ export default function BeneficiosCliente() {
 
           <div>
             <span>Puntos acumulados</span>
-            <strong>{Number(datosBeneficios.puntosActuales).toLocaleString("es-MX")}</strong>
-            <small>Valor: ${Number(datosBeneficios.valorEnEfectivoMxn).toFixed(2)} MXN</small>
+            <strong>{formatearPuntos(datosBeneficios.puntosActuales)}</strong>
+            <small>Valor: ${formatearMxn(datosBeneficios.valorEnEfectivoMxn)} MXN</small>
           </div>
         </article>
 
@@ -256,7 +480,12 @@ export default function BeneficiosCliente() {
         </div>
 
         <div className="bec-usos-grid">
-          <article className="bec-uso-card">
+          <button
+            type="button"
+            className="bec-uso-card"
+            onClick={() => abrirUso("intereses")}
+            aria-label="Solicitar una reducción de intereses usando tus puntos"
+          >
             <div className="bec-uso-icono naranja">
               <HandCoins size={24} />
             </div>
@@ -271,9 +500,14 @@ export default function BeneficiosCliente() {
             <span className="bec-uso-flecha">
               <ArrowRight size={17} />
             </span>
-          </article>
+          </button>
 
-          <article className="bec-uso-card">
+          <button
+            type="button"
+            className="bec-uso-card"
+            onClick={() => abrirUso("canje")}
+            aria-label="Canjear puntos por productos o solicitar un abono a tu cuenta"
+          >
             <div className="bec-uso-icono verde">
               <ShoppingBag size={24} />
             </div>
@@ -288,7 +522,7 @@ export default function BeneficiosCliente() {
             <span className="bec-uso-flecha">
               <ArrowRight size={17} />
             </span>
-          </article>
+          </button>
         </div>
       </div>
 
@@ -403,9 +637,11 @@ export default function BeneficiosCliente() {
                       fontSize: "0.95rem",
                       fontWeight: 700,
                       textAlign: "right",
-                      color: m.puntos >= 0 ? "#16a34a" : "#dc2626"
+                      color: BigInt(m.puntos) >= BigInt(0) ? "#16a34a" : "#dc2626"
                     }}>
-                      {m.puntos >= 0 ? `+${m.puntos.toLocaleString("es-MX")}` : m.puntos.toLocaleString("es-MX")} pts
+                      {BigInt(m.puntos) >= BigInt(0)
+                        ? `+${BigInt(m.puntos).toLocaleString("es-MX")}`
+                        : BigInt(m.puntos).toLocaleString("es-MX")} pts
                     </td>
                   </tr>
                 ))}
@@ -429,6 +665,271 @@ export default function BeneficiosCliente() {
           </p>
         </div>
       </div>
+
+      {modalUso && (
+        <div
+          className="bec-modal-fondo"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setModalUso(null);
+          }}
+        >
+          <section
+            className="bec-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="bec-modal-titulo"
+          >
+            <header className="bec-modal-encabezado">
+              <div>
+                <span className="bec-etiqueta-modal">PROGRAMA DE LEALTAD</span>
+                <h2 id="bec-modal-titulo">
+                  {modalUso === "intereses" ? "Reducción de intereses" : "Canje de puntos"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="bec-modal-cerrar"
+                onClick={() => setModalUso(null)}
+                aria-label="Cerrar"
+              >
+                <X size={20} />
+              </button>
+            </header>
+
+            {modalUso === "intereses" ? (
+              <>
+                <p className="bec-modal-descripcion">
+                  Envía tu solicitud al supervisor para que revise la reducción de tasa
+                  disponible. La equivalencia de puntos se definirá antes de cualquier
+                  descuento.
+                </p>
+
+                {cargandoUso ? (
+                  <div className="bec-estado-modal">
+                    <LoaderCircle className="bec-girando" size={20} />
+                    Consultando tus préstamos...
+                  </div>
+                ) : (
+                  <label className="bec-campo-modal">
+                    <span>¿En qué préstamo quieres solicitar la reducción?</span>
+                    <select
+                      value={prestamoSeleccionado}
+                      onChange={(event) => setPrestamoSeleccionado(event.target.value)}
+                    >
+                      <option value="">Próximo crédito personal</option>
+                      {prestamosSocio
+                        .filter((prestamo) => prestamo.estado === "ACTIVE")
+                        .map((prestamo) => (
+                          <option key={prestamo.id} value={prestamo.id}>
+                            {prestamo.nombre} · {prestamo.numero}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                )}
+
+                <div className="bec-aviso-modal">
+                  <AlertCircle size={18} />
+                  <span>
+                    Tu solicitud quedará pendiente de aprobación del supervisor. No se descuentan ni
+                      reservan puntos hasta que se defina y apruebe la equivalencia.
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  className="bec-boton-principal"
+                  onClick={enviarSolicitudPuntos}
+                  disabled={
+                    cargandoUso ||
+                    enviandoSolicitud ||
+                    BigInt(datosBeneficios.puntosActuales) <= BigInt(0)
+                  }
+                >
+                  {enviandoSolicitud ? (
+                    <LoaderCircle className="bec-girando" size={18} />
+                  ) : (
+                    <Send size={18} />
+                  )}
+                  Enviar solicitud a revisión
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="bec-modal-descripcion">
+                  Elige un producto del catálogo para canjearlo ahora o solicita que tus
+                  puntos se abonen como saldo en una cuenta.
+                </p>
+
+                <div className="bec-opciones-canje" role="tablist" aria-label="Opciones de canje">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={opcionCanje === "productos"}
+                    className={opcionCanje === "productos" ? "activo" : ""}
+                    onClick={() => {
+                      setOpcionCanje("productos");
+                      setResultadoUso("");
+                      setErrorUso("");
+                    }}
+                  >
+                    <ShoppingBag size={17} />
+                    Productos
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={opcionCanje === "saldo"}
+                    className={opcionCanje === "saldo" ? "activo" : ""}
+                    onClick={() => {
+                      setOpcionCanje("saldo");
+                      setResultadoUso("");
+                      setErrorUso("");
+                    }}
+                  >
+                    <Coins size={17} />
+                    Abono a cuenta
+                  </button>
+                </div>
+
+                {cargandoUso ? (
+                  <div className="bec-estado-modal">
+                    <LoaderCircle className="bec-girando" size={20} />
+                    Cargando opciones de canje...
+                  </div>
+                ) : opcionCanje === "productos" ? (
+                  datosBeneficios.catalogoHabilitado === false ? (
+                    <div className="bec-estado-modal">
+                      El catálogo de beneficios está temporalmente deshabilitado.
+                    </div>
+                  ) : catalogoPuntos.length === 0 ? (
+                    <div className="bec-estado-modal">
+                      No hay productos disponibles para canjear en este momento.
+                    </div>
+                  ) : (
+                    <div className="bec-lista-canje">
+                      {catalogoPuntos.map((producto) => {
+                        const puntosProducto = BigInt(producto.puntosRequeridos);
+                        const alcanza =
+                          puntosProducto <= BigInt(datosBeneficios.puntosActuales);
+                        const disponible = producto.disponible && producto.stock > 0;
+                        return (
+                          <article className="bec-producto-canje" key={producto.id}>
+                            <div className="bec-producto-canje-icono">
+                              <Gift size={20} />
+                            </div>
+                            <div className="bec-producto-canje-detalle">
+                              <strong>{producto.nombre}</strong>
+                              <span>
+                                {producto.proveedor} · {producto.temporada}
+                              </span>
+                              <small>
+                                {puntosProducto.toLocaleString("es-MX")} puntos
+                                · {producto.stock} disponibles
+                              </small>
+                            </div>
+                            <button
+                              type="button"
+                              className="bec-boton-secundario"
+                              onClick={() => canjearProducto(producto)}
+                              disabled={!alcanza || !disponible || enviandoSolicitud}
+                            >
+                              Canjear
+                            </button>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )
+                ) : (
+                  <div className="bec-formulario-saldo">
+                    <label className="bec-campo-modal">
+                      <span>Cuenta donde se abonaría el saldo</span>
+                      <select
+                        value={cuentaSeleccionada}
+                        onChange={(event) => setCuentaSeleccionada(event.target.value)}
+                        disabled={cuentasSocio.length === 0}
+                      >
+                        {cuentasSocio.length === 0 ? (
+                          <option value="">No hay cuentas activas</option>
+                        ) : (
+                          cuentasSocio.map((cuenta) => (
+                            <option key={cuenta.id} value={cuenta.id}>
+                              {cuenta.numero} · Saldo ${cuenta.saldo.toLocaleString("es-MX", {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })} MXN
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </label>
+
+                    <label className="bec-campo-modal">
+                      <span>Puntos que deseas solicitar</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={19}
+                        value={puntosSolicitados}
+                        onChange={(event) => {
+                          if (/^\d*$/.test(event.target.value)) {
+                            setPuntosSolicitados(event.target.value);
+                          }
+                        }}
+                        placeholder="Ej. 500"
+                        aria-describedby="bec-valor-puntos"
+                      />
+                    </label>
+                    <p className="bec-valor-puntos" id="bec-valor-puntos">
+                      Valor estimado: ${puntosEnPesos(puntosSolicitados)} MXN
+                      <span> · Conversión fija: 100 puntos = $1 MXN</span>
+                    </p>
+                    <div className="bec-aviso-modal">
+                      <AlertCircle size={18} />
+                      <span>
+                        El abono requiere aprobación del supervisor. Los puntos no se descuentan ni
+                        reservan al enviar la solicitud y el saldo se verificará al resolverla.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="bec-boton-principal"
+                      onClick={enviarSolicitudPuntos}
+                      disabled={
+                        cargandoUso ||
+                        enviandoSolicitud ||
+                        !cuentaSeleccionada ||
+                        !/^[1-9]\d*$/.test(puntosSolicitados) ||
+                        BigInt(puntosSolicitados || "0") >
+                          BigInt(datosBeneficios.puntosActuales)
+                      }
+                    >
+                      {enviandoSolicitud ? (
+                        <LoaderCircle className="bec-girando" size={18} />
+                      ) : (
+                        <Send size={18} />
+                      )}
+                      Solicitar abono a cuenta
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            {(errorUso || resultadoUso) && (
+              <div
+                className={`bec-mensaje-modal ${errorUso ? "error" : "exito"}`}
+                role={errorUso ? "alert" : "status"}
+                aria-live="polite"
+              >
+                {errorUso ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
+                <span>{errorUso || resultadoUso}</span>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
 
     </section>
   );

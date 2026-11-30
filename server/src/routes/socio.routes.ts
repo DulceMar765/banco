@@ -3,7 +3,12 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma.js';
 import { PROJECT_PARAMETERS } from '../config/parameters.js';
 import { serializeData } from '../utils/serializer.js';
-import { isAreaCatalogAvailable } from '../utils/systemState.js';
+import {
+  isAreaCatalogAvailable,
+  resolveActorUserId,
+  setMysqlSessionActor,
+  writeAuditLog
+} from '../utils/systemState.js';
 
 export const socioRouter = Router();
 
@@ -582,13 +587,11 @@ socioRouter.get('/beneficios', async (req: Request, res: Response) => {
 
     const loyalty = cliente.loyalty_accounts;
 
-    const puntos = loyalty
-      ? Number(loyalty.points_balance)
-      : 0;
-
+    const puntos = loyalty?.points_balance ?? BigInt(0);
+    const divisorPuntos = BigInt(PROJECT_PARAMETERS.LOYALTY.POINTS_PER_PESO_REDEMPTION);
     const valorMxn =
-      puntos /
-      PROJECT_PARAMETERS.LOYALTY.POINTS_PER_PESO_REDEMPTION;
+      `${(puntos / divisorPuntos).toString()}.` +
+      (puntos % divisorPuntos).toString().padStart(2, '0');
 
     const segmentosRendimiento = [
       {
@@ -654,7 +657,7 @@ socioRouter.get('/beneficios', async (req: Request, res: Response) => {
       return {
         id: m.id.toString(),
         concepto: m.description,
-        puntos: Number(m.points_delta),
+        puntos: m.points_delta.toString(),
         tipo: m.movement_type,
         fecha: fechaObj.toISOString().slice(0, 10),
         hora: fechaObj.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })
@@ -663,7 +666,7 @@ socioRouter.get('/beneficios', async (req: Request, res: Response) => {
 
     return res.json(
       serializeData({
-        puntosActuales: puntos,
+        puntosActuales: puntos.toString(),
         valorEnEfectivoMxn: valorMxn,
         reglaConversion: '100 puntos = $1.00 MXN',
         segmentosRendimiento,
@@ -678,6 +681,187 @@ socioRouter.get('/beneficios', async (req: Request, res: Response) => {
 
     return res.status(500).json({
       error: 'Error al consultar beneficios: ' + error.message
+    });
+  }
+});
+
+/**
+ * Registra solicitudes de uso de puntos que requieren revisión del personal.
+ * La solicitud no reserva ni descuenta puntos.
+ */
+socioRouter.post('/solicitudes-puntos', async (req: Request, res: Response) => {
+  try {
+    const cliente = await obtenerClienteObjetivo(req);
+    if (!cliente) {
+      return res.status(404).json({ error: 'Socio no localizado.' });
+    }
+
+    const actorId = await resolveActorUserId(req);
+    if (!actorId) {
+      return res.status(403).json({
+        error: 'No se pudo identificar al usuario que registra la solicitud.'
+      });
+    }
+
+    const tipo = req.body?.tipo;
+    if (tipo !== 'REDUCCION_INTERESES' && tipo !== 'ABONO_CUENTA') {
+      return res.status(400).json({ error: 'El tipo de solicitud no es válido.' });
+    }
+
+    const nombreCliente = [
+      cliente.first_name,
+      cliente.paternal_surname,
+      cliente.maternal_surname
+    ].filter(Boolean).join(' ');
+
+    let asunto: string;
+    let descripcion: string;
+    let datosSolicitud: Record<string, string>;
+
+    if (tipo === 'REDUCCION_INTERESES') {
+      const prestamoIdRaw = String(req.body?.prestamoId || '');
+      const cuentaPuntos = await prisma.loyalty_accounts.findUnique({
+        where: { customer_id: cliente.id },
+        select: { points_balance: true, status: true }
+      });
+
+      if (!cuentaPuntos || cuentaPuntos.status !== 'ACTIVE' || cuentaPuntos.points_balance <= 0) {
+        return res.status(400).json({
+          error: 'Necesitas tener puntos disponibles para solicitar la reducción de intereses.'
+        });
+      }
+
+      let referenciaPrestamo = 'Próximo crédito personal';
+      if (prestamoIdRaw) {
+        if (!/^\d{1,20}$/.test(prestamoIdRaw)) {
+          return res.status(400).json({ error: 'El préstamo seleccionado no es válido.' });
+        }
+
+        const prestamo = await prisma.loans.findFirst({
+          where: {
+            id: BigInt(prestamoIdRaw),
+            status: 'ACTIVE',
+            loan_applications: { customer_id: cliente.id }
+          },
+          select: { contract_number: true }
+        });
+        if (!prestamo) {
+          return res.status(404).json({
+            error: 'No se encontró el préstamo activo seleccionado.'
+          });
+        }
+        referenciaPrestamo = prestamo.contract_number;
+      }
+
+      asunto = 'Solicitud de reducción de intereses con puntos';
+      descripcion = [
+        `El socio solicita revisar una reducción de tasa para: ${referenciaPrestamo}.`,
+        `Saldo actual de puntos: ${cuentaPuntos.points_balance.toString()}.`,
+        'La equivalencia de puntos por reducción de tasa debe definirse y aprobarse antes de descontar puntos.'
+      ].join('\n');
+      datosSolicitud = {
+        tipo,
+        prestamo: referenciaPrestamo,
+        puntosDisponibles: cuentaPuntos.points_balance.toString()
+      };
+    } else {
+      const puntosRaw = String(req.body?.puntos || '');
+      const cuentaIdRaw = String(req.body?.cuentaId || '');
+
+      if (
+        !/^[1-9]\d{0,18}$/.test(puntosRaw) ||
+        !/^\d{1,20}$/.test(cuentaIdRaw)
+      ) {
+        return res.status(400).json({
+          error: 'Selecciona una cuenta e indica una cantidad válida de puntos.'
+        });
+      }
+
+      const puntosSolicitados = BigInt(puntosRaw);
+      const [cuentaPuntos, cuentaDestino] = await Promise.all([
+        prisma.loyalty_accounts.findUnique({
+          where: { customer_id: cliente.id },
+          select: { points_balance: true, status: true }
+        }),
+        prisma.accounts.findFirst({
+          where: {
+            id: BigInt(cuentaIdRaw),
+            customer_id: cliente.id,
+            status: 'ACTIVE'
+          },
+          select: { id: true, account_number: true }
+        })
+      ]);
+
+      if (!cuentaPuntos || cuentaPuntos.status !== 'ACTIVE') {
+        return res.status(400).json({ error: 'No tienes una cuenta de puntos activa.' });
+      }
+      if (puntosSolicitados > cuentaPuntos.points_balance) {
+        return res.status(400).json({ error: 'No tienes suficientes puntos para esa solicitud.' });
+      }
+      if (!cuentaDestino) {
+        return res.status(404).json({ error: 'La cuenta de abono no está disponible.' });
+      }
+
+      const pesos = puntosSolicitados / BigInt(PROJECT_PARAMETERS.LOYALTY.POINTS_PER_PESO_REDEMPTION);
+      const centavos = (puntosSolicitados % BigInt(PROJECT_PARAMETERS.LOYALTY.POINTS_PER_PESO_REDEMPTION))
+        .toString()
+        .padStart(2, '0');
+      const valorMxn = `${pesos.toString()}.${centavos}`;
+
+      asunto = 'Solicitud de abono de puntos a cuenta';
+      descripcion = [
+        `El socio solicita abonar ${puntosSolicitados.toString()} puntos (${valorMxn} MXN) a la cuenta ${cuentaDestino.account_number}.`,
+        'El abono requiere aprobación del supervisor. Los puntos no se reservan ni se descuentan al registrar esta solicitud.',
+        `Saldo de puntos al solicitar: ${cuentaPuntos.points_balance.toString()}.`
+      ].join('\n');
+      datosSolicitud = {
+        tipo,
+        cuenta: cuentaDestino.account_number,
+        puntosSolicitados: puntosSolicitados.toString(),
+        valorMxn
+      };
+    }
+
+    const notificacion = await prisma.$transaction(async (tx) => {
+      await setMysqlSessionActor(tx, actorId);
+      const creada = await tx.customer_notifications.create({
+        data: {
+          customer_id: cliente.id,
+          title: `[DUDA][Beneficios y promociones][${nombreCliente}] ${asunto}`,
+          message: descripcion,
+          notification_type: 'GENERAL',
+          status: 'QUEUED'
+        }
+      });
+
+      await writeAuditLog({
+        db: tx,
+        actorUserId: actorId,
+        entityName: 'customer_notifications',
+        entityPk: creada.id,
+        action: 'INSERT',
+        newData: {
+          customer_id: cliente.id.toString(),
+          title: creada.title,
+          ...datosSolicitud
+        }
+      });
+
+      return creada;
+    });
+
+    return res.status(201).json({
+      ok: true,
+      solicitudId: notificacion.id.toString(),
+      estado: 'PENDIENTE',
+      puntosDescontados: '0',
+      mensaje: 'La solicitud se envió al supervisor. No se descontaron puntos.'
+    });
+  } catch (error: any) {
+    console.error('Error al registrar solicitud de puntos:', error);
+    return res.status(500).json({
+      error: 'No se pudo registrar la solicitud de puntos.'
     });
   }
 });

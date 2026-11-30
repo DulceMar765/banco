@@ -236,6 +236,10 @@ export function fetchSocio(
     headers.set('x-user-email', sesion.correo);
   }
 
+  if (sesion?.rol) {
+    headers.set('x-user-role', sesion.rol);
+  }
+
   return fetch(getApiUrl(url), {
     ...init,
     headers
