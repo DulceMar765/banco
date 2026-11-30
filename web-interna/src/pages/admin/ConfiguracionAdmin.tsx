@@ -100,6 +100,8 @@ export default function ConfiguracionAdmin() {
       const data = await res.json();
       if (res.ok) {
         setMensaje(data.mensaje || "Cambios guardados y registrados en auditoría.");
+      } else {
+        setMensaje(data.error || "No se pudo guardar la configuración.");
       }
     } catch (err) {
       console.error("Error al guardar configuración:", err);

@@ -97,7 +97,7 @@ function obtenerSesionSupervisor(): number | null {
   }
 }
 
-function formatearFecha(fecha?: string | null) {
+export function formatearFecha(fecha?: string | null) {
   if (!fecha) return 'No disponible'
 
   const valor = new Date(fecha)

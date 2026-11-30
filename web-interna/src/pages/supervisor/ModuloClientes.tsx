@@ -40,7 +40,7 @@ type Cliente = {
   ingresos: number;
   gastos: number;
   otrasDeudas: number;
-  estado: 'Activo' | 'En revisión' | 'Atrasado';
+  estado: 'Activo' | 'En revisión' | 'Atrasado' | 'Suspendido' | 'Rechazado';
   productos: Producto[];
 };
 
@@ -121,9 +121,13 @@ export default function ModuloClientes({
             ingresos: Number(dato.ingresos || 0),
             gastos: Number(dato.gastos || 0),
             otrasDeudas: Number(dato.otrasDeudas || 0),
-            estado: dato.estado === 'Atrasado' || dato.estado === 'En revisión'
-              ? dato.estado
-              : 'Activo',
+            estado:
+              dato.estado === 'Atrasado' ||
+              dato.estado === 'En revisión' ||
+              dato.estado === 'Suspendido' ||
+              dato.estado === 'Rechazado'
+                ? (dato.estado as Cliente['estado'])
+                : 'Activo',
             productos: Array.isArray(dato.productos)
               ? dato.productos.map((producto) => ({
                   ...(producto as Producto),

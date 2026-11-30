@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS branches (
     address         VARCHAR(255) NULL,
     phone           VARCHAR(25) NULL,
     is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+    settings_json   JSON NULL,
     created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
@@ -62,7 +63,7 @@ CREATE TABLE IF NOT EXISTS customers (
     municipality    VARCHAR(100) NULL,
     state_name      VARCHAR(100) NULL,
     postal_code     VARCHAR(10) NULL,
-    status          ENUM('ACTIVE','INACTIVE','BLOCKED') NOT NULL DEFAULT 'ACTIVE',
+    status          ENUM('ACTIVE','PENDING','REJECTED','INACTIVE','BLOCKED') NOT NULL DEFAULT 'ACTIVE',
     created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CHECK (rfc IS NULL OR CHAR_LENGTH(TRIM(rfc)) BETWEEN 12 AND 13),
@@ -2011,8 +2012,8 @@ BEGIN
     SELECT status INTO v_customer_status FROM customers WHERE id = NEW.customer_id;
     SELECT product_type, is_active INTO v_product_type, v_product_active
       FROM financial_products WHERE id = NEW.product_id;
-    IF v_customer_status <> 'ACTIVE' THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Solo se puede abrir cuenta a un socio activo';
+    IF v_customer_status NOT IN ('ACTIVE','PENDING') THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Solo se puede abrir cuenta a un socio activo o en proceso de alta';
     END IF;
     IF v_product_type <> 'DEPOSIT_ACCOUNT' OR v_product_active = FALSE THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'La cuenta debe usar un producto de depósito activo';
@@ -2079,6 +2080,54 @@ BEGIN
           @app_user_id
         );
     END IF;
+    IF OLD.status <> NEW.status THEN
+        IF NEW.status = 'BLOCKED' AND NOT EXISTS (
+            SELECT 1 FROM accounts
+             WHERE customer_id = NEW.customer_id AND status = 'ACTIVE'
+        ) THEN
+            UPDATE customers
+               SET status = 'BLOCKED'
+             WHERE id = NEW.customer_id
+               AND status NOT IN ('BLOCKED', 'REJECTED');
+            UPDATE app_users
+               SET is_enabled = FALSE
+             WHERE customer_id = NEW.customer_id
+               AND is_enabled = TRUE;
+        ELSEIF NEW.status = 'ACTIVE' THEN
+            UPDATE customers
+               SET status = 'ACTIVE'
+             WHERE id = NEW.customer_id
+               AND status = 'BLOCKED';
+            UPDATE app_users
+               SET is_enabled = TRUE
+             WHERE customer_id = NEW.customer_id
+               AND is_enabled = FALSE;
+        END IF;
+    END IF;
+END$$
+
+CREATE TRIGGER trg_promotions_after_insert
+AFTER INSERT ON promotions
+FOR EACH ROW
+BEGIN
+    CALL sp_audit_write(
+      'promotions', CAST(NEW.id AS CHAR), 'INSERT', NULL,
+      JSON_OBJECT('title',NEW.title,'starts_at',NEW.starts_at,'ends_at',NEW.ends_at,
+                  'status',NEW.status,'created_by_user_id',NEW.created_by_user_id),
+      COALESCE(@app_user_id, NEW.created_by_user_id)
+    );
+END$$
+
+CREATE TRIGGER trg_promotions_after_update
+AFTER UPDATE ON promotions
+FOR EACH ROW
+BEGIN
+    CALL sp_audit_write(
+      'promotions', CAST(NEW.id AS CHAR), 'UPDATE',
+      JSON_OBJECT('title',OLD.title,'starts_at',OLD.starts_at,'ends_at',OLD.ends_at,'status',OLD.status),
+      JSON_OBJECT('title',NEW.title,'starts_at',NEW.starts_at,'ends_at',NEW.ends_at,'status',NEW.status),
+      COALESCE(@app_user_id, NEW.created_by_user_id)
+    );
 END$$
 
 CREATE TRIGGER trg_customers_after_insert

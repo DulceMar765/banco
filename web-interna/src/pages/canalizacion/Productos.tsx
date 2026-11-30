@@ -19,7 +19,7 @@ import "./Productos.css";
 export type ProductoFinanciero = {
   id: number;
   nombre: string;
-  categoria: "Préstamos" | "Inversiones" | "Ahorro";
+  categoria: "Préstamos" | "Inversiones" | "Ahorro" | "Servicios";
   descripcion: string;
   montoMinimo: number;
   montoMaximo: number;
@@ -38,6 +38,7 @@ const categorias = [
   "Préstamos",
   "Inversiones",
   "Ahorro",
+  "Servicios",
 ] as const;
 
 type Categoria = (typeof categorias)[number];
@@ -46,12 +47,14 @@ const iconos = {
   Préstamos: HandCoins,
   Inversiones: TrendingUp,
   Ahorro: PiggyBank,
+  Servicios: ShieldCheck,
 };
 
 const colores = {
   Préstamos: "prestamo",
   Inversiones: "inversion",
   Ahorro: "ahorro",
+  Servicios: "inversion",
 };
 
 const formatoMoneda = (cantidad: number) => {
@@ -220,8 +223,8 @@ export default function Productos({
         {productosFiltrados.length > 0 ? (
           <div className="prod-grid">
             {productosFiltrados.map((producto) => {
-              const Icono = iconos[producto.categoria];
-              const color = colores[producto.categoria];
+              const Icono = iconos[producto.categoria] || ShieldCheck;
+              const color = colores[producto.categoria] || "ahorro";
 
               return (
                 <article className="prod-card" key={producto.id}>

@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma.js';
 import { PROJECT_PARAMETERS } from '../config/parameters.js';
 import { serializeData } from '../utils/serializer.js';
+import { isAreaCatalogAvailable } from '../utils/systemState.js';
 
 export const lealtadRouter = Router();
 
@@ -73,8 +74,18 @@ lealtadRouter.get('/clientes', async (_req: Request, res: Response) => {
  * GET /api/lealtad/catalogo
  * Catálogo de productos y recompensas de temporada disponibles para canje (RF-31).
  */
-lealtadRouter.get('/catalogo', async (_req: Request, res: Response) => {
+lealtadRouter.get('/catalogo', async (req: Request, res: Response) => {
   try {
+    const rolHeader = String(req.headers['x-user-role'] || '').toLowerCase();
+    const areaCheck =
+      rolHeader === 'cliente'
+        ? await isAreaCatalogAvailable('Clientes')
+        : await isAreaCatalogAvailable('Supervisor');
+
+    if (!areaCheck) {
+      return res.json([]);
+    }
+
     const items = await prisma.loyalty_catalog_items.findMany({
       where: { is_active: true },
       include: {
@@ -103,6 +114,14 @@ lealtadRouter.get('/catalogo', async (_req: Request, res: Response) => {
  */
 lealtadRouter.post('/canjear', async (req: Request, res: Response) => {
   try {
+    const disponibleClientes = await isAreaCatalogAvailable('Clientes');
+    if (!disponibleClientes) {
+      return res.status(403).json({
+        error:
+          'El catálogo de beneficios y recompensas para Clientes se encuentra temporalmente deshabilitado por Administración.'
+      });
+    }
+
     const customerId = String(req.body.customerId || '');
     const catalogItemId = String(req.body.catalogItemId || '');
     const quantity = Number(req.body.quantity || 1);

@@ -1,5 +1,6 @@
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
+import { getApiUrl } from '../../services/auth'
 import {
   ArrowLeft,
   Megaphone,
@@ -48,7 +49,40 @@ export default function ModuloPromociones({
   const programadas = promociones.filter(p => p.estado === 'Programada').length
   const finalizadas = promociones.filter(p => p.estado === 'Finalizada').length
 
-  const crearPromocion = () => {
+  const cargarPromocionesReales = async () => {
+    try {
+      const res = await fetch(getApiUrl('/api/admin/promociones'))
+      if (!res.ok) return
+      const data = await res.json()
+      if (Array.isArray(data?.promociones)) {
+        setPromociones(
+          data.promociones.map((p: any) => ({
+            id: Number(p.id),
+            nombre: String(p.nombre),
+            tipo: 'Promoción BANUAT',
+            condicion: String(p.descripcion),
+            beneficio: String(p.descripcion),
+            fechaInicio: String(p.inicio),
+            fechaFin: String(p.fin),
+            estado:
+              p.estado === 'activa'
+                ? 'Activa'
+                : p.estado === 'programada'
+                ? 'Programada'
+                : 'Finalizada',
+          }))
+        )
+      }
+    } catch {
+      // Ignorar fallos de red silenciosamente
+    }
+  }
+
+  useEffect(() => {
+    void cargarPromocionesReales()
+  }, [])
+
+  const crearPromocion = async () => {
     if (
       !nombre.trim() ||
       !condicion.trim() ||
@@ -66,24 +100,29 @@ export default function ModuloPromociones({
     }
 
     const hoy = new Date().toISOString().slice(0, 10)
+    const estadoInicial = fechaInicio > hoy ? 'programada' : 'activa'
 
-    const nueva: Promocion = {
-      id: Date.now(),
-      nombre,
-      tipo,
-      condicion,
-      beneficio,
-      fechaInicio,
-      fechaFin,
-      estado:
-        fechaInicio > hoy
-          ? 'Programada'
-          : fechaFin < hoy
-            ? 'Finalizada'
-            : 'Activa',
+    const res = await fetch(getApiUrl('/api/admin/promociones'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        nombre: nombre.trim(),
+        tipo,
+        descripcion: `${beneficio.trim()} · Condición: ${condicion.trim()}`,
+        requisitos: condicion.trim(),
+        fechaInicio,
+        fechaFin,
+        estadoInicial,
+      }),
+    })
+
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      alert(data.error || 'No se pudo guardar la promoción en MySQL.')
+      return
     }
 
-    setPromociones(prev => [...prev, nueva])
+    await cargarPromocionesReales()
 
     setNombre('')
     setTipo('Ahorro')
@@ -94,8 +133,13 @@ export default function ModuloPromociones({
     setMostrarFormulario(false)
   }
 
-  const eliminarPromocion = (id: number) => {
-    setPromociones(prev => prev.filter(p => p.id !== id))
+  const eliminarPromocion = async (id: number) => {
+    const res = await fetch(getApiUrl(`/api/admin/promociones/${id}/estado`), {
+      method: 'PATCH',
+    })
+    if (res.ok) {
+      await cargarPromocionesReales()
+    }
   }
 
   return (

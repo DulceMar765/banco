@@ -20,6 +20,8 @@ type Productos = {
   cuentas: any[];
   prestamos: any[];
   solicitudes: any[];
+  catalogoDisponible: any[];
+  catalogoHabilitado?: boolean;
 };
 
 const estadoSolicitud = (estado: string) => {
@@ -40,6 +42,8 @@ export default function ProductosCliente() {
     cuentas: [],
     prestamos: [],
     solicitudes: [],
+    catalogoDisponible: [],
+    catalogoHabilitado: true,
   });
 
   const [cargando, setCargando] = useState(true);
@@ -63,6 +67,10 @@ export default function ProductosCliente() {
           cuentas: Array.isArray(data.cuentas) ? data.cuentas : [],
           prestamos: Array.isArray(data.prestamos) ? data.prestamos : [],
           solicitudes: Array.isArray(data.solicitudes) ? data.solicitudes : [],
+          catalogoDisponible: Array.isArray(data.catalogoDisponible)
+            ? data.catalogoDisponible
+            : [],
+          catalogoHabilitado: data.catalogoHabilitado !== false,
         });
       } catch (err) {
         console.error("Error al cargar productos:", err);
@@ -545,6 +553,73 @@ export default function ProductosCliente() {
               </div>
             )}
 
+          </div>
+
+          <div className="prc-section" style={{ marginTop: "20px" }}>
+            <div className="prc-section-header">
+              <div className="prc-section-title">
+                <CreditCard size={20} />
+                <h2>Catálogo de productos disponibles en BANUAT</h2>
+              </div>
+              <span className="prc-badge">
+                {productos.catalogoDisponible.length} disponibles
+              </span>
+            </div>
+
+            {productos.catalogoHabilitado === false ? (
+              <div className="prc-empty-state">
+                <AlertCircle size={24} />
+                <h3>Catálogo temporalmente en mantenimiento</h3>
+                <p>
+                  La consulta de nuevos productos para socios se encuentra
+                  pausada temporalmente por Administración.
+                </p>
+              </div>
+            ) : productos.catalogoDisponible.length === 0 ? (
+              <div className="prc-empty-state">
+                <p>No hay productos activos disponibles en este momento.</p>
+              </div>
+            ) : (
+              <div style={{ padding: "16px 24px", display: "grid", gap: "12px" }}>
+                {productos.catalogoDisponible.map((item) => (
+                  <div
+                    key={item.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "12px",
+                      padding: "12px 16px",
+                      borderRadius: "12px",
+                      border: "1px solid #ece5db",
+                      background: "#faf8f5",
+                    }}
+                  >
+                    <div>
+                      <strong style={{ color: "#4b2e1f", display: "block" }}>
+                        {item.nombre} ·{" "}
+                        <span style={{ color: "#b45309", fontSize: "13px" }}>
+                          {item.tipo}
+                        </span>
+                      </strong>
+                      <span style={{ fontSize: "13px", color: "#666" }}>
+                        {item.descripcion}
+                      </span>
+                    </div>
+                    <div style={{ textAlign: "right", fontSize: "13px" }}>
+                      <strong style={{ color: "#15803d", display: "block" }}>
+                        {item.tasa}
+                      </strong>
+                      <span style={{ color: "#777" }}>
+                        ${formatoDinero(item.montoMinimo)} – $
+                        {formatoDinero(item.montoMaximo)} MXN
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="prc-information">

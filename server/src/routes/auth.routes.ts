@@ -113,7 +113,9 @@ function normalizarRol(codigo: string): string | null {
 
     CLIENTE: 'CLIENTE',
     CUSTOMER: 'CLIENTE',
-    SOCIO: 'CLIENTE'
+    SOCIO: 'CLIENTE',
+    COLLECTIONS: 'COBRANZA',
+    COBRANZA: 'COBRANZA'
   };
 
   return roles[codigo.toUpperCase()] || null;

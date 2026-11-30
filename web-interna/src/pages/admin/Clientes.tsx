@@ -35,6 +35,8 @@ type ClienteAdmin = {
   correo: string;
   telefono: string;
   cuenta: string;
+  cuentaId?: string | null;
+  cuentaEstado?: string | null;
   saldoTotal: number;
   puntos: number;
   ingresoMensual: number;
@@ -85,6 +87,8 @@ function normalizarCliente(c: any): ClienteAdmin {
       c?.numeroCuenta ??
       ""
     ),
+    cuentaId: c?.cuentaId ? String(c.cuentaId) : null,
+    cuentaEstado: c?.cuentaEstado ? String(c.cuentaEstado) : null,
     saldoTotal: Number(c?.saldoTotal ?? 0),
     puntos: Number(c?.puntos ?? 0),
     ingresoMensual: Number(c?.ingresoMensual ?? 0),
@@ -619,7 +623,7 @@ function Clientes() {
                           onClick={() => {
                             if (
                               window.confirm(
-                                `¿Deseas suspender a ${cli.nombre}?`
+                                `¿Deseas suspender a ${cli.nombre} y bloquear su cuenta?`
                               )
                             ) {
                               cambiarEstadoCliente(
@@ -640,6 +644,38 @@ function Clientes() {
                           }}
                         >
                           Suspender
+                        </button>
+                      )}
+
+                      {/* LOS CLIENTES SUSPENDIDOS PUEDEN REACTIVARSE */}
+                      {cli.estado === "Suspendido" && (
+                        <button
+                          type="button"
+                          disabled={procesandoId === cli.id}
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                `¿Deseas reactivar a ${cli.nombre} y habilitar su cuenta?`
+                              )
+                            ) {
+                              cambiarEstadoCliente(
+                                cli.id,
+                                "Activo"
+                              );
+                            }
+                          }}
+                          style={{
+                            padding: "6px 12px",
+                            borderRadius: "8px",
+                            border: "1px solid #86efac",
+                            background: "#f0fdf4",
+                            color: "#15803d",
+                            fontWeight: 600,
+                            fontSize: "0.8rem",
+                            cursor: "pointer",
+                          }}
+                        >
+                          Reactivar
                         </button>
                       )}
                     </div>
@@ -692,6 +728,7 @@ function Clientes() {
                       <th style={{ padding: "10px" }}>Contacto</th>
                       <th style={{ padding: "10px" }}>Saldo / Puntos</th>
                       <th style={{ padding: "10px" }}>Estado</th>
+                      <th style={{ padding: "10px" }}>Acción</th>
                     </tr>
                   </thead>
 
@@ -726,7 +763,20 @@ function Clientes() {
                         </td>
 
                         <td style={{ padding: "10px" }}>
-                          {cli.cuenta}
+                          <div>{cli.cuenta}</div>
+                          {cli.cuentaEstado && (
+                            <small
+                              style={{
+                                color:
+                                  cli.cuentaEstado === "BLOCKED"
+                                    ? "#b91c1c"
+                                    : "#15803d",
+                                fontWeight: 600,
+                              }}
+                            >
+                              Cuenta: {cli.cuentaEstado === "BLOCKED" ? "Suspendida" : "Activa"}
+                            </small>
+                          )}
                         </td>
 
                         <td style={{ padding: "10px" }}>
@@ -766,6 +816,33 @@ function Clientes() {
                           >
                             {cli.estado}
                           </span>
+                        </td>
+
+                        <td style={{ padding: "10px" }}>
+                          {(cli.estado === "Activo" || cli.estado === "Suspendido") && (
+                            <button
+                              type="button"
+                              disabled={procesandoId === cli.id}
+                              onClick={() =>
+                                cambiarEstadoCliente(
+                                  cli.id,
+                                  cli.estado === "Activo" ? "Suspendido" : "Activo"
+                                )
+                              }
+                              style={{
+                                padding: "5px 10px",
+                                borderRadius: "8px",
+                                border: "1px solid #d6cfc7",
+                                background: "#faf8f5",
+                                color: "#4a433c",
+                                fontWeight: 600,
+                                fontSize: "0.76rem",
+                                cursor: "pointer",
+                              }}
+                            >
+                              {cli.estado === "Activo" ? "Suspender cuenta" : "Reactivar cuenta"}
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))}

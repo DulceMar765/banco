@@ -182,6 +182,8 @@ export default function ReportesAdmin() {
                       style={{
                         display: "flex",
                         justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: "8px",
                         padding: "10px 14px",
                         borderRadius: "10px",
                         border: "1px solid #ece5db",
@@ -190,6 +192,11 @@ export default function ReportesAdmin() {
                     >
                       <span>
                         <strong>{r.folio}</strong> · {r.tipo} ({r.cliente})
+                        {r.realizadoPor && (
+                          <small style={{ display: "block", color: "#6b6257" }}>
+                            Atendió: <strong>{r.realizadoPor}</strong> ({r.puestoActor || "Caja"})
+                          </small>
+                        )}
                       </span>
                       <strong>
                         ${Number(r.monto).toLocaleString("es-MX", { minimumFractionDigits: 2 })} MXN · <small>{r.fecha}</small>
@@ -263,6 +270,58 @@ export default function ReportesAdmin() {
                 )}
               </article>
             </div>
+
+            {Array.isArray(datos.bitacoraCambios) &&
+              datos.bitacoraCambios.length > 0 && (
+                <div className="rea-panel" style={{ marginTop: "16px" }}>
+                  <div className="rea-panel-header">
+                    <div>
+                      <h3>Trazabilidad de cambios y actores (Auditoría)</h3>
+                      <p>
+                        Registro cruzado con <code>audit_logs</code> sobre quién
+                        ejecutó cada alta, autorización o modificación.
+                      </p>
+                    </div>
+                    <ClipboardList size={20} />
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "8px",
+                      marginTop: "8px",
+                    }}
+                  >
+                    {datos.bitacoraCambios.slice(0, 10).map((b: any) => (
+                      <div
+                        key={b.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          flexWrap: "wrap",
+                          gap: "8px",
+                          padding: "9px 12px",
+                          borderRadius: "9px",
+                          border: "1px solid #ece5db",
+                          background: "#ffffff",
+                          fontSize: "0.85rem",
+                        }}
+                      >
+                        <span>
+                          <strong>{b.descripcion}</strong>
+                          <small style={{ display: "block", color: "#6b6257" }}>
+                            Realizado por: <strong>{b.realizadoPor}</strong> (
+                            {b.puestoActor})
+                          </small>
+                        </span>
+                        <span style={{ color: "#786f66", fontSize: "0.8rem" }}>
+                          {b.fechaHora}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
           </>
         );
 
@@ -313,7 +372,14 @@ export default function ReportesAdmin() {
                       background: "#ffffff",
                     }}
                   >
-                    <span><strong>{c.nombre}</strong> ({c.codigo}) · RFC: {c.rfc}</span>
+                    <span>
+                      <strong>{c.nombre}</strong> ({c.codigo}) · RFC: {c.rfc}
+                      {c.realizadoPor && (
+                        <small style={{ display: "block", color: "#6b6257" }}>
+                          Gestionado por: <strong>{c.realizadoPor}</strong> ({c.puestoActor || "Sucursal"})
+                        </small>
+                      )}
+                    </span>
                     <span>Cuenta: {c.cuenta} · <strong>{c.estado}</strong> ({c.fecha})</span>
                   </div>
                 ))}
@@ -373,7 +439,15 @@ export default function ReportesAdmin() {
                       background: "#ffffff",
                     }}
                   >
-                    <span><strong>{p.folio}</strong> · {p.cliente} ({p.producto})</span>
+                    <span>
+                      <strong>{p.folio}</strong> · {p.cliente} ({p.producto})
+                      {p.realizadoPor && (
+                        <small style={{ display: "block", color: "#6b6257" }}>
+                          Responsable: <strong>{p.realizadoPor}</strong> ({p.puestoActor || "Sucursal"})
+                          {p.autorizadoPor ? ` · Autorizó: ${p.autorizadoPor}` : ""}
+                        </small>
+                      )}
+                    </span>
                     <span><strong>${Number(p.monto).toLocaleString("es-MX", { minimumFractionDigits: 2 })} MXN</strong> · {p.estado} ({p.fecha})</span>
                   </div>
                 ))}
@@ -433,7 +507,14 @@ export default function ReportesAdmin() {
                       background: "#ffffff",
                     }}
                   >
-                    <span><strong>{t.folio}</strong> · {t.tipo} · Titular: {t.cliente}</span>
+                    <span>
+                      <strong>{t.folio}</strong> · {t.tipo} · Titular: {t.cliente}
+                      {t.realizadoPor && (
+                        <small style={{ display: "block", color: "#6b6257" }}>
+                          Cajero / Operador: <strong>{t.realizadoPor}</strong> ({t.puestoActor || "Caja"})
+                        </small>
+                      )}
+                    </span>
                     <span><strong>${Number(t.monto).toLocaleString("es-MX", { minimumFractionDigits: 2 })} MXN</strong> ({t.fecha})</span>
                   </div>
                 ))}
@@ -493,7 +574,12 @@ export default function ReportesAdmin() {
                       background: "#ffffff",
                     }}
                   >
-                    <span><strong>{e.nombre}</strong> ({e.numero}) · Puesto: {e.puesto}</span>
+                    <span>
+                      <strong>{e.nombre}</strong> ({e.numero}) · Puesto: {e.puesto}
+                      <small style={{ display: "block", color: "#6b6257" }}>
+                        Operaciones ejecutadas: <strong>{e.operacionesRealizadas ?? 0}</strong> · Eventos en auditoría: <strong>{e.cambiosAuditados ?? 0}</strong>
+                      </small>
+                    </span>
                     <span>{e.sucursal} · <strong>{e.estado}</strong></span>
                   </div>
                 ))}

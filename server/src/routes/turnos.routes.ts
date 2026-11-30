@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma.js';
 import { serializeData } from '../utils/serializer.js';
+import { isAreaCatalogAvailable } from '../utils/systemState.js';
 
 export const turnosRouter = Router();
 
@@ -10,6 +11,11 @@ export const turnosRouter = Router();
  */
 turnosRouter.get('/catalogo-tramites', async (_req: Request, res: Response) => {
   try {
+    const disponible = await isAreaCatalogAvailable('Recepción');
+    if (!disponible) {
+      return res.json([]);
+    }
+
     const tramites = await prisma.turn_types.findMany({
       where: { is_active: true },
       orderBy: { priority: 'desc' }

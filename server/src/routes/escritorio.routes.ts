@@ -4,6 +4,11 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '../lib/prisma.js';
 import { PROJECT_PARAMETERS } from '../config/parameters.js';
 import { serializeData } from '../utils/serializer.js';
+import {
+  isAreaCatalogAvailable,
+  resolveActorUserId,
+  setMysqlSessionActor
+} from '../utils/systemState.js';
 
 export const escritorioRouter = Router();
 
@@ -322,7 +327,9 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
 
     // Validar correo y contraseña.
     const emailTrim = String(correo || '').trim().toLowerCase();
-    const password = String(contrasena || '');
+    const tieneContrasenaExplicita =
+      contrasena !== undefined && contrasena !== null && String(contrasena) !== '';
+    const password = tieneContrasenaExplicita ? String(contrasena) : 'Socio123!';
 
     if (!emailTrim) {
       return res.status(400).json({
@@ -505,10 +512,10 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
         }
       });
 
-      // 4. Asignar automáticamente el rol CLIENTE.
-      const rolCliente = await tx.roles.findUnique({
+      // 4. Asignar automáticamente el rol CUSTOMER / CLIENTE.
+      const rolCliente = await tx.roles.findFirst({
         where: {
-          code: 'CLIENTE'
+          code: { in: ['CUSTOMER', 'CLIENTE'] }
         },
         select: {
           id: true
@@ -517,7 +524,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
 
       if (!rolCliente) {
         throw new Error(
-          'No existe el rol CLIENTE en la tabla roles. No se pudo crear la cuenta.'
+          'No existe el rol CUSTOMER en la tabla roles. No se pudo crear la cuenta.'
         );
       }
 
@@ -699,6 +706,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
 
     return res.status(201).json(
       serializeData({
+        ...resultadoCliente,
         ok: true,
         mensaje: 'Cliente registrado correctamente. Su cuenta está pendiente de aprobación administrativa.',
         cliente: resultadoCliente
@@ -782,6 +790,14 @@ escritorioRouter.get('/solicitudes', async (_req: Request, res: Response) => {
  */
 escritorioRouter.post('/solicitudes', async (req: Request, res: Response) => {
   try {
+    const catalogoDisponible = await isAreaCatalogAvailable('Escritorio');
+    if (!catalogoDisponible) {
+      return res.status(403).json({
+        error:
+          'El catálogo de productos para Escritorio se encuentra temporalmente deshabilitado por Administración.'
+      });
+    }
+
     const {
       clienteId,
       clienteNombre,
@@ -988,36 +1004,56 @@ escritorioRouter.post('/solicitudes', async (req: Request, res: Response) => {
  */
 escritorioRouter.get('/productos', async (_req: Request, res: Response) => {
   try {
+    const disponible = await isAreaCatalogAvailable('Escritorio');
+    if (!disponible) {
+      return res.json([]);
+    }
+
     const productos = await prisma.financial_products.findMany({
       where: { is_active: true },
-      orderBy: { id: 'asc' }
+      orderBy: { id: 'desc' }
     });
 
     const mapeados = productos.map((p) => {
-      let categoria: 'Préstamos' | 'Inversiones' | 'Ahorro' =
+      let categoria: 'Préstamos' | 'Inversiones' | 'Ahorro' | 'Servicios' =
         'Préstamos';
 
       if (p.product_type === 'DEPOSIT_ACCOUNT') {
         categoria = 'Ahorro';
+      } else if (p.product_type === 'INVESTMENT') {
+        categoria = 'Inversiones';
+      } else if (p.product_type === 'INSURANCE') {
+        categoria = 'Servicios';
       }
 
-      if (p.product_type === 'INVESTMENT') {
-        categoria = 'Inversiones';
+      const tasaPct = Number((Number(p.default_annual_rate || 0) * 100).toFixed(2));
+      const maxDias = p.maximum_term_days || 0;
+      let plazoTexto = 'Disponible';
+      if (maxDias > 0) {
+        if (maxDias <= 35) {
+          plazoTexto = 'Mensual (1 mes)';
+        } else if (maxDias <= 190) {
+          plazoTexto = 'Semestral (6 meses)';
+        } else if (p.product_type === 'LOAN') {
+          plazoTexto = `Hasta ${Math.max(1, Math.round(maxDias / 30))} meses`;
+        } else {
+          plazoTexto = 'Anual (12 meses)';
+        }
+      } else if (p.product_type === 'LOAN') {
+        plazoTexto = '6 a 36 meses';
       }
 
       return {
         id: Number(p.id),
+        codigo: p.code,
         nombre: p.name,
         categoria,
-        descripcion: p.description || '',
+        productTypeRaw: p.product_type,
+        descripcion: p.description || 'Producto financiero vigente de BANUAT.',
         montoMinimo: Number(p.minimum_amount || 0),
         montoMaximo: Number(p.maximum_amount || 150000),
-        tasa:
-          `${(Number(p.default_annual_rate || 0.12) * 100).toFixed(0)}% anual`,
-        plazo:
-          p.product_type === 'LOAN'
-            ? '6 a 36 meses'
-            : 'Disponible',
+        tasa: `${tasaPct}% anual`,
+        plazo: plazoTexto,
         beneficios: [
           'Sin comisiones ocultas',
           'Atención personalizada en sucursal',

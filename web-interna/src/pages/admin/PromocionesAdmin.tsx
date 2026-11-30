@@ -45,6 +45,9 @@ export default function PromocionesAdmin() {
     beneficiosDisponibles: 0,
   });
   const [promociones, setPromociones] = useState<PromocionItem[]>([]);
+  const [productosCatalogo, setProductosCatalogo] = useState<
+    { id: string; nombre: string; tipo: string }[]
+  >([]);
 
   // Estados del formulario de Crear promoción
   const [nombreForm, setNombreForm] = useState("");
@@ -74,6 +77,22 @@ export default function PromocionesAdmin() {
 
   useEffect(() => {
     cargarPromociones();
+    fetch(getApiUrl("/api/admin/productos"))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.productos)) {
+          setProductosCatalogo(
+            data.productos
+              .filter((p: any) => p.estado === "Activo")
+              .map((p: any) => ({
+                id: String(p.id),
+                nombre: String(p.nombre),
+                tipo: String(p.tipo),
+              }))
+          );
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const secciones: {
@@ -92,10 +111,55 @@ export default function PromocionesAdmin() {
   };
 
   const handleGuardarPromocion = async () => {
-    if (!nombreForm.trim() || !descForm.trim()) {
+    const nombreLimpio = nombreForm.trim();
+    const descLimpia = descForm.trim();
+
+    if (
+      nombreLimpio.length < 3 ||
+      nombreLimpio.length > 180 ||
+      !/[a-zA-ZáéíóúÁÉÍÓÚñÑüÜ]{3,}/.test(nombreLimpio)
+    ) {
       setMensaje({
         tipo: "error",
-        texto: "Por favor completa el nombre y la descripción de la promoción.",
+        texto:
+          "Ingresa un nombre válido para la promoción (entre 3 y 180 caracteres con texto descriptivo).",
+      });
+      return;
+    }
+
+    if (
+      descLimpia.length < 5 ||
+      !/[a-zA-ZáéíóúÁÉÍÓÚñÑüÜ]{3,}/.test(descLimpia)
+    ) {
+      setMensaje({
+        tipo: "error",
+        texto:
+          "Ingresa una descripción válida (mínimo 5 caracteres con palabras descriptivas).",
+      });
+      return;
+    }
+
+    const validarFechaRango = (f: string) => {
+      if (!f) return true;
+      const m = f.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (!m) return false;
+      const yr = Number(m[1]);
+      return yr >= 2000 && yr <= 2100;
+    };
+
+    if (!validarFechaRango(inicioForm) || !validarFechaRango(finForm)) {
+      setMensaje({
+        tipo: "error",
+        texto:
+          "Las fechas deben tener formato AAAA-MM-DD con año válido entre 2000 y 2100.",
+      });
+      return;
+    }
+
+    if (inicioForm && finForm && finForm < inicioForm) {
+      setMensaje({
+        tipo: "error",
+        texto: "La fecha de finalización no puede ser anterior al inicio.",
       });
       return;
     }
@@ -122,9 +186,13 @@ export default function PromocionesAdmin() {
       if (!res.ok) {
         setMensaje({ tipo: "error", texto: data.error || "Error al guardar promoción." });
       } else {
+        const notifCount = Number(data.notificacionesEnviadas || 0);
         setMensaje({
           tipo: "ok",
-          texto: `Promoción "${nombreForm}" registrada exitosamente.`,
+          texto:
+            notifCount > 0
+              ? `Promoción "${nombreForm}" registrada y notificada a ${notifCount} socio(s) activo(s).`
+              : `Promoción "${nombreForm}" registrada exitosamente.`,
         });
         setNombreForm("");
         setTipoForm("");
@@ -427,10 +495,15 @@ export default function PromocionesAdmin() {
                       <option value="" disabled>
                         Seleccionar producto
                       </option>
-                      <option value="credito">Producto de crédito</option>
-                      <option value="ahorro">Producto de ahorro</option>
-                      <option value="servicio">Servicio</option>
-                      <option value="general">Todos los productos</option>
+                      <option value="Todos los productos">Todos los productos</option>
+                      {productosCatalogo.map((prod) => (
+                        <option key={prod.id} value={prod.nombre}>
+                          {prod.nombre} ({prod.tipo})
+                        </option>
+                      ))}
+                      <option value="Producto de crédito">Categoría: Crédito</option>
+                      <option value="Producto de ahorro">Categoría: Ahorro</option>
+                      <option value="Servicio">Categoría: Servicios</option>
                     </select>
                   </div>
 
@@ -473,6 +546,8 @@ export default function PromocionesAdmin() {
                     <label>Fecha de inicio</label>
                     <input
                       type="date"
+                      min="2000-01-01"
+                      max="2100-12-31"
                       value={inicioForm}
                       onChange={(e) => setInicioForm(e.target.value)}
                     />
@@ -482,6 +557,8 @@ export default function PromocionesAdmin() {
                     <label>Fecha de finalización</label>
                     <input
                       type="date"
+                      min="2000-01-01"
+                      max="2100-12-31"
                       value={finForm}
                       onChange={(e) => setFinForm(e.target.value)}
                     />

@@ -242,7 +242,7 @@ function Solicitudes({
     return () => {
       montado = false;
     };
-  }, []);
+  }, [modalAbierto]);
 
   const clientesActivos = useMemo(
     () => clientes.filter(esClienteActivo),
