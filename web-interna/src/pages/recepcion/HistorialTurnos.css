@@ -133,18 +133,19 @@
 
 .ht-filters {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 220px;
+  grid-template-columns: minmax(0, 1fr) 200px 210px;
   gap: 13px;
 }
 
 .ht-search,
-.ht-date-filter {
+.ht-date-filter,
+.ht-status-filter {
   height: 46px;
   display: flex;
   align-items: center;
   gap: 11px;
   padding: 0 15px;
-  background: #fff;
+  background: #ffffff;
   border: 1px solid #e9e9e9;
   border-radius: 12px;
   color: #999;
@@ -152,21 +153,29 @@
 }
 
 .ht-search:focus-within,
-.ht-date-filter:focus-within {
+.ht-date-filter:focus-within,
+.ht-status-filter:focus-within {
   border-color: #f4a365;
   box-shadow: 0 0 0 3px rgba(244, 123, 32, 0.09);
 }
 
 .ht-search input,
-.ht-date-filter input {
+.ht-date-filter input,
+.ht-status-filter select {
   width: 100%;
   min-width: 0;
   border: none;
   outline: none;
-  background: transparent;
-  color: #444;
+  background-color: #ffffff;
+  color: #1f2937;
+  color-scheme: light;
   font-family: inherit;
   font-size: 13px;
+}
+
+.ht-status-filter select option {
+  background-color: #ffffff;
+  color: #1f2937;
 }
 
 .ht-search input::placeholder {
@@ -211,7 +220,7 @@
 
 .ht-table {
   width: 100%;
-  min-width: 850px;
+  min-width: 980px;
   border-collapse: collapse;
 }
 
@@ -220,7 +229,7 @@
 }
 
 .ht-table th {
-  padding: 15px 17px;
+  padding: 15px 16px;
   color: #806e61;
   font-size: 11px;
   font-weight: 800;
@@ -230,7 +239,69 @@
 }
 
 .ht-table td {
+  padding: 13px 16px;
+  font-size: 13px;
+  color: #3a2f28;
+  border-bottom: 1px solid #f2efec;
+  vertical-align: middle;
+}
+
+.ht-table td.ht-empty-cell {
   padding: 0;
+  border-bottom: none;
+}
+
+.ht-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ht-action-btn {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: 0.15s ease;
+  white-space: nowrap;
+}
+
+.ht-action-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ht-action-btn.call {
+  background: #fff7ed;
+  color: #c2410c;
+  border-color: #fed7aa;
+}
+
+.ht-action-btn.service {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #bfdbfe;
+}
+
+.ht-action-btn.complete {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+
+.ht-action-btn.noshow {
+  background: #fefce8;
+  color: #a16207;
+  border-color: #fde68a;
+}
+
+.ht-action-btn.cancel {
+  background: #fef2f2;
+  color: #b91c1c;
+  border-color: #fecaca;
 }
 
 /* ESTADO VACÍO */

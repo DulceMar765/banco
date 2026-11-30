@@ -106,8 +106,44 @@ const MODULOS: Modulo[] = [
   },
 ]
 
+const MODULOS_COBRANZA: Modulo[] = [
+  {
+    id: 'cobranza',
+    nombre: 'Cobranza',
+    descripcion: 'Clasificar, recuperar y gestionar la venta de cartera vencida.',
+    icono: HandCoins,
+    pendientes: 0,
+  },
+  {
+    id: 'clientes',
+    nombre: 'Clientes (Consulta)',
+    descripcion: 'Consultar expediente, historial de pagos y capacidad de pago.',
+    icono: Users,
+    pendientes: 0,
+  },
+  {
+    id: 'historial',
+    nombre: 'Historial',
+    descripcion: 'Consultar las operaciones realizadas.',
+    icono: History,
+    pendientes: 0,
+  },
+  {
+    id: 'reportes',
+    nombre: 'Reportes',
+    descripcion: 'Generar informes mensuales y estadísticas.',
+    icono: FileBarChart,
+    pendientes: 0,
+  },
+]
+
+const IDS_PERMITIDOS_COBRANZA = new Set(
+  MODULOS_COBRANZA.map((modulo) => modulo.id)
+)
+
 type PanelSupervisorProps = {
   onLogout?: () => void
+  modoCobranza?: boolean
 }
 
 type ActividadReciente = {
@@ -163,9 +199,9 @@ type OperacionResumen = {
 
 type ResultadoBusqueda = {
   id: string
-  tipo: 'Cliente' | 'Préstamo'
+  tipo: 'Cliente' | 'Préstamo' | 'Cobranza'
   detalle: string
-  modulo: 'clientes' | 'prestamos'
+  modulo: 'clientes' | 'prestamos' | 'cobranza'
 }
 
 function normalizarTexto(valor: string) {
@@ -189,8 +225,17 @@ async function obtenerLista<T>(ruta: string, etiqueta: string): Promise<T[]> {
   return datos as T[]
 }
 
-export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {}) {
-  const [activo, setActivo] = useState('inicio')
+export default function PanelSupervisor({
+  onLogout,
+  modoCobranza = false,
+}: PanelSupervisorProps = {}) {
+  const esCobranza = Boolean(modoCobranza)
+  const modulosMenu = esCobranza ? MODULOS_COBRANZA : MODULOS
+  const [activoRaw, setActivo] = useState(esCobranza ? 'cobranza' : 'inicio')
+  const activo =
+    esCobranza && !IDS_PERMITIDOS_COBRANZA.has(activoRaw)
+      ? 'cobranza'
+      : activoRaw
   const [solicitudesPrestamo, setSolicitudesPrestamo] = useState<SolicitudPrestamoResumen[]>([])
   const [clientes, setClientes] = useState<ClienteResumen[]>([])
   const [casosCobranza, setCasosCobranza] = useState<CasoCobranzaResumen[]>([])
@@ -203,10 +248,12 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
   useEffect(() => {
     let montado = true
     Promise.all([
-      obtenerLista<SolicitudPrestamoResumen>(
-        '/api/prestamos/solicitudes?incluirProductos=true',
-        'solicitudes de préstamo'
-      ),
+      esCobranza
+        ? Promise.resolve([] as SolicitudPrestamoResumen[])
+        : obtenerLista<SolicitudPrestamoResumen>(
+            '/api/prestamos/solicitudes?incluirProductos=true',
+            'solicitudes de préstamo'
+          ),
       obtenerLista<OperacionResumen>(
         '/api/reportes/operaciones',
         'actividad operativa'
@@ -247,7 +294,7 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
     return () => {
       montado = false
     }
-  }, [activo])
+  }, [activo, esCobranza])
 
   const prestamosPendientes = solicitudesPrestamo.filter((solicitud) => {
     const estado = solicitud.estado.toUpperCase()
@@ -255,12 +302,14 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
   })
 
   const alertas: AlertaSupervisor[] = [
-    ...prestamosPendientes.map((solicitud) => ({
-      id: `prestamo-${solicitud.id}`,
-      modulo: 'prestamos' as const,
-      titulo: 'Solicitud de préstamo por revisar',
-      detalle: `${solicitud.cliente} · ${solicitud.folio} · ${solicitud.estado}`,
-    })),
+    ...(esCobranza
+      ? []
+      : prestamosPendientes.map((solicitud) => ({
+          id: `prestamo-${solicitud.id}`,
+          modulo: 'prestamos' as const,
+          titulo: 'Solicitud de préstamo por revisar',
+          detalle: `${solicitud.cliente} · ${solicitud.folio} · ${solicitud.estado}`,
+        }))),
     ...casosCobranza
       .filter(
         (caso) =>
@@ -293,6 +342,24 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
         modulo: 'clientes' as const,
       }))
 
+    if (esCobranza) {
+      const coincidenciasCobranza = casosCobranza
+        .filter((caso) =>
+          normalizarTexto(
+            `${caso.cliente} ${caso.prestamo} ${caso.clasificacion}`
+          ).includes(termino)
+        )
+        .slice(0, 4)
+        .map((caso) => ({
+          id: `cobranza-${caso.id}`,
+          tipo: 'Cobranza' as const,
+          detalle: `${caso.cliente} · ${caso.prestamo} (${caso.diasHabilesAtraso} días)`,
+          modulo: 'cobranza' as const,
+        }))
+
+      return [...coincidenciasCobranza, ...coincidenciasClientes].slice(0, 6)
+    }
+
     const coincidenciasPrestamos = solicitudesPrestamo
       .filter((solicitud) =>
         normalizarTexto(
@@ -308,7 +375,7 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
       }))
 
     return [...coincidenciasClientes, ...coincidenciasPrestamos].slice(0, 6)
-  }, [busqueda, clientes, solicitudesPrestamo])
+  }, [busqueda, clientes, solicitudesPrestamo, casosCobranza, esCobranza])
 
   function navegarAResultado(resultado: ResultadoBusqueda) {
     setActivo(resultado.modulo)
@@ -323,8 +390,16 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
     }
 
     const termino = normalizarTexto(busqueda)
-    setActivo(/prestamo|credito|solicitud/.test(termino) ? 'prestamos' : 'clientes')
+    if (esCobranza) {
+      setActivo(/cobranza|cartera|mora|vencid/.test(termino) ? 'cobranza' : 'clientes')
+    } else {
+      setActivo(/prestamo|credito|solicitud/.test(termino) ? 'prestamos' : 'clientes')
+    }
     setBusqueda('')
+  }
+
+  const volverVistaPrincipal = () => {
+    setActivo(esCobranza ? 'cobranza' : 'inicio')
   }
 
   const nombreUsuario =
@@ -351,19 +426,21 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
 
           <nav className="sp-sidebar__nav">
 
-            <button
-              type="button"
-              className={`sp-sidebar__item ${
-                activo === 'inicio' ? 'is-activo' : ''
-              }`}
-              aria-label="Inicio"
-              aria-current={activo === 'inicio' ? 'page' : undefined}
-              onClick={() => setActivo('inicio')}
-            >
-              <LayoutDashboard size={20} />
-            </button>
+            {!esCobranza && (
+              <button
+                type="button"
+                className={`sp-sidebar__item ${
+                  activo === 'inicio' ? 'is-activo' : ''
+                }`}
+                aria-label="Inicio"
+                aria-current={activo === 'inicio' ? 'page' : undefined}
+                onClick={() => setActivo('inicio')}
+              >
+                <LayoutDashboard size={20} />
+              </button>
+            )}
 
-            {MODULOS.map(({ id, nombre, icono: Icono }) => (
+            {modulosMenu.map(({ id, nombre, icono: Icono }) => (
               <button
                 key={id}
                 type="button"
@@ -405,12 +482,18 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
               <form className="sp-buscar" role="search" onSubmit={manejarEnvioBusqueda}>
                 <Search size={16} aria-hidden="true" />
                 <label className="sr-only" htmlFor="supervisor-busqueda">
-                  Buscar clientes o préstamos
+                  {esCobranza
+                    ? 'Buscar clientes o casos de cobranza'
+                    : 'Buscar clientes o préstamos'}
                 </label>
                 <input
                   id="supervisor-busqueda"
                   type="search"
-                  placeholder="Buscar cliente o préstamo"
+                  placeholder={
+                    esCobranza
+                      ? 'Buscar cliente o caso de cobranza'
+                      : 'Buscar cliente o préstamo'
+                  }
                   value={busqueda}
                   onChange={(evento) => setBusqueda(evento.target.value)}
                   aria-controls="supervisor-resultados-busqueda"
@@ -546,53 +629,79 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
             </div>
           </header>
 
-          {/* MÓDULO DE PRÉSTAMOS */}
-          {activo === 'prestamos' ? (
+          {/* MÓDULO DE PRÉSTAMOS (EXCLUSIVO SUPERVISOR) */}
+          {!esCobranza && activo === 'prestamos' ? (
             <ModuloPrestamos
-              onVolver={() => setActivo('inicio')}
+              onVolver={volverVistaPrincipal}
             />
 
-          ) : activo === 'promociones' ? (
+          ) : !esCobranza && activo === 'promociones' ? (
 
-            /* MÓDULO DE PROMOCIONES */
+            /* MÓDULO DE PROMOCIONES (EXCLUSIVO SUPERVISOR) */
             <ModuloPromociones
-              onVolver={() => setActivo('inicio')}
+              onVolver={volverVistaPrincipal}
             />
 
-          ) : activo === 'lealtad' ? (
+          ) : !esCobranza && activo === 'lealtad' ? (
             <ModuloLealtad
-              onVolver={() => setActivo('inicio')}
+              onVolver={volverVistaPrincipal}
             />
 
           ) : activo === 'clientes' ? (
-            <ModuloClientes
-              onVolver={() => setActivo('inicio')}
-            />
+            esCobranza ? (
+              <div className="sp-clientes-consulta">
+                <style>{`
+                  .sp-clientes-consulta .mc-edit-button,
+                  .sp-clientes-consulta .mc-edit-section {
+                    display: none !important;
+                  }
+                `}</style>
+                <div
+                  style={{
+                    margin: '0 0 12px',
+                    padding: '10px 16px',
+                    borderRadius: '10px',
+                    backgroundColor: '#eff6ff',
+                    border: '1px solid #bfdbfe',
+                    color: '#1e40af',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                  }}
+                >
+                  Modo consulta · Área de Cobranza: Expedientes y capacidad de pago en solo lectura.
+                </div>
+                <ModuloClientes onVolver={volverVistaPrincipal} />
+              </div>
+            ) : (
+              <ModuloClientes
+                onVolver={volverVistaPrincipal}
+              />
+            )
 
           ) : activo === 'historial' ? (
             <ModuloHistorial
-              onVolver={() => setActivo('inicio')}
+              onVolver={volverVistaPrincipal}
             />
 
           ) : activo === 'reportes' ? (
             <ModuloReportes
-              onVolver={() => setActivo('inicio')}
+              onVolver={volverVistaPrincipal}
             />
 
-          ) : activo === 'catalogos' ? (
+          ) : !esCobranza && activo === 'catalogos' ? (
             <ModuloCatalogos
-              onVolver={() => setActivo('inicio')}
+              onVolver={volverVistaPrincipal}
             />
 
-          ) : activo === 'productos' ? (
+          ) : !esCobranza && activo === 'productos' ? (
             <ModuloProductos
-              onVolver={() => setActivo('inicio')}
+              onVolver={volverVistaPrincipal}
             />
 
-          ) : activo === 'cobranza' ? (
+          ) : activo === 'cobranza' || esCobranza ? (
             /* MÓDULO DE COBRANZA */
             <ModuloCobranza
-              onVolver={() => setActivo('inicio')}
+              onVolver={volverVistaPrincipal}
             />
 
           ) : activo === 'inicio' ? (

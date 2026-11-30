@@ -26,7 +26,12 @@ function App() {
   }
 
   if (usuario.rol === 'supervisor' || usuario.rol === 'cobranza') {
-    return <PanelSupervisor onLogout={handleLogout} />
+    return (
+      <PanelSupervisor
+        onLogout={handleLogout}
+        modoCobranza={usuario.rol === 'cobranza'}
+      />
+    )
   }
 
   if (usuario.rol === 'ejecutivo') {
