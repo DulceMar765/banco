@@ -466,19 +466,20 @@ async function procesarPuntosPendientes() {
         ? PROJECT_PARAMETERS.LOYALTY.POINTS_PER_LOAN_PAYMENT
         : PROJECT_PARAMETERS.LOYALTY.POINTS_FOR_CONSECUTIVE_SAVINGS;
 
+      // Asegurar que la cuenta de lealtad exista
       await tx.loyalty_accounts.upsert({
         where: { customer_id: operacion.customer_id },
         create: {
           customer_id: operacion.customer_id,
-          points_balance: BigInt(puntos),
+          points_balance: BigInt(0),
           status: 'ACTIVE'
         },
         update: {
-          points_balance: { increment: BigInt(puntos) },
           status: 'ACTIVE'
         }
       });
 
+      // El trigger trg_loyalty_movements_after_insert suma automáticamente points_balance
       await tx.loyalty_movements.create({
         data: {
           customer_id: operacion.customer_id,

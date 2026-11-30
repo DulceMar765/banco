@@ -223,9 +223,18 @@ export default function Consultas() {
           <div className="cs-datos-grid">
             {pagos.map((pg) => (
               <div key={pg.id} className="cs-dato">
-                <span>Folio: <code>{pg.transaction_number}</code></span>
-                <span>Monto: <strong>${Number(pg.amount).toLocaleString("es-MX", { minimumFractionDigits: 2 })} MXN</strong></span>
-                <span>Fecha: <strong>{new Date(pg.transaction_time).toLocaleString("es-MX")}</strong></span>
+                <span>Folio: <code>{pg.folio ?? pg.transaction_number ?? pg.receipt_number ?? "—"}</code></span>
+                <span>Monto: <strong>${Number(pg.monto ?? pg.amount ?? 0).toLocaleString("es-MX", { minimumFractionDigits: 2 })} MXN</strong></span>
+                <span>Tipo: <strong>{pg.tipo ?? pg.transaction_type ?? "—"}</strong></span>
+                <span>Fecha: <strong>{
+                  (() => {
+                    const raw = pg.fecha ?? pg.transaction_time ?? pg.created_at;
+                    if (!raw) return "—";
+                    const d = new Date(raw);
+                    return isNaN(d.getTime()) ? String(raw) : d.toLocaleString("es-MX");
+                  })()
+                }</strong></span>
+                <span>Estado: <strong>{pg.estado ?? pg.status ?? "—"}</strong></span>
               </div>
             ))}
           </div>

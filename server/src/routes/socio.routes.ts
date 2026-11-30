@@ -642,6 +642,25 @@ socioRouter.get('/beneficios', async (req: Request, res: Response) => {
       fin: p.ends_at.toISOString().split('T')[0]
     }));
 
+    // Obtener historial detallado de movimientos de puntos del socio
+    const movimientosPuntos = await prisma.loyalty_movements.findMany({
+      where: { customer_id: cliente.id },
+      orderBy: { created_at: 'desc' },
+      take: 20
+    });
+
+    const historialPuntos = movimientosPuntos.map((m) => {
+      const fechaObj = new Date(m.created_at);
+      return {
+        id: m.id.toString(),
+        concepto: m.description,
+        puntos: Number(m.points_delta),
+        tipo: m.movement_type,
+        fecha: fechaObj.toISOString().slice(0, 10),
+        hora: fechaObj.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })
+      };
+    });
+
     return res.json(
       serializeData({
         puntosActuales: puntos,
@@ -650,7 +669,8 @@ socioRouter.get('/beneficios', async (req: Request, res: Response) => {
         segmentosRendimiento,
         beneficiosCooperativa,
         promocionesVigentes,
-        catalogoHabilitado
+        catalogoHabilitado,
+        historialPuntos
       })
     );
   } catch (error: any) {

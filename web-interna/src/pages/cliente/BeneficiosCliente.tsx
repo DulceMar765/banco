@@ -42,6 +42,14 @@ export default function BeneficiosCliente() {
       fin: string;
     }[];
     catalogoHabilitado?: boolean;
+    historialPuntos?: {
+      id: string;
+      concepto: string;
+      puntos: number;
+      tipo: string;
+      fecha: string;
+      hora: string;
+    }[];
   }>({
     puntosActuales: 0,
     valorEnEfectivoMxn: 0,
@@ -50,6 +58,7 @@ export default function BeneficiosCliente() {
     beneficiosCooperativa: [],
     promocionesVigentes: [],
     catalogoHabilitado: true,
+    historialPuntos: [],
   });
 
   useEffect(() => {
@@ -341,6 +350,70 @@ export default function BeneficiosCliente() {
           })}
         </div>
       </div>
+
+      {/* HISTORIAL Y DETALLE DE PUNTOS */}
+      {datosBeneficios.historialPuntos && datosBeneficios.historialPuntos.length > 0 && (
+        <div className="bec-seccion">
+          <div className="bec-seccion-encabezado">
+            <div>
+              <h2>Historial de movimientos de puntos</h2>
+              <p>Desglose transparente de tus puntos obtenidos y canjeados.</p>
+            </div>
+          </div>
+
+          <div style={{
+            background: "#ffffff",
+            borderRadius: "14px",
+            border: "1px solid #e5e7eb",
+            overflow: "hidden",
+            boxShadow: "0 1px 3px rgba(0,0,0,0.05)"
+          }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
+              <thead>
+                <tr style={{ background: "#f9fafb", borderBottom: "1px solid #e5e7eb" }}>
+                  <th style={{ padding: "12px 18px", color: "#6b7280", fontSize: "0.85rem", fontWeight: 600 }}>Fecha / Hora</th>
+                  <th style={{ padding: "12px 18px", color: "#6b7280", fontSize: "0.85rem", fontWeight: 600 }}>Concepto</th>
+                  <th style={{ padding: "12px 18px", color: "#6b7280", fontSize: "0.85rem", fontWeight: 600 }}>Tipo</th>
+                  <th style={{ padding: "12px 18px", color: "#6b7280", fontSize: "0.85rem", fontWeight: 600, textAlign: "right" }}>Puntos</th>
+                </tr>
+              </thead>
+              <tbody>
+                {datosBeneficios.historialPuntos.map((m) => (
+                  <tr key={m.id} style={{ borderBottom: "1px solid #f3f4f6" }}>
+                    <td style={{ padding: "12px 18px", fontSize: "0.9rem", color: "#374151" }}>
+                      {m.fecha} · <span style={{ color: "#9ca3af" }}>{m.hora}</span>
+                    </td>
+                    <td style={{ padding: "12px 18px", fontSize: "0.9rem", color: "#111827", fontWeight: 500 }}>
+                      {m.concepto}
+                    </td>
+                    <td style={{ padding: "12px 18px" }}>
+                      <span style={{
+                        padding: "3px 8px",
+                        borderRadius: "6px",
+                        fontSize: "0.75rem",
+                        fontWeight: 600,
+                        backgroundColor: m.tipo === "EARN" ? "#dcfce7" : "#fee2e2",
+                        color: m.tipo === "EARN" ? "#166534" : "#991b1b"
+                      }}>
+                        {m.tipo === "EARN" ? "Acumulado" : "Canjeado"}
+                      </span>
+                    </td>
+                    <td style={{
+                      padding: "12px 18px",
+                      fontSize: "0.95rem",
+                      fontWeight: 700,
+                      textAlign: "right",
+                      color: m.puntos >= 0 ? "#16a34a" : "#dc2626"
+                    }}>
+                      {m.puntos >= 0 ? `+${m.puntos.toLocaleString("es-MX")}` : m.puntos.toLocaleString("es-MX")} pts
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* INFORMACION */}
       <div className="bec-informacion">

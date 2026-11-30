@@ -794,6 +794,14 @@ cajaRouter.post('/pago-prestamo', async (req: Request, res: Response) => {
       });
     }
 
+    if (prestamo.status === 'PAID_OFF' || Number(prestamo.principal_balance) <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Este préstamo ya se encuentra liquidado.',
+        message: 'Este préstamo ya se encuentra liquidado.'
+      });
+    }
+
     const cliente = prestamo.loan_applications.customers;
     const folio = `PAG-${Date.now().toString().slice(-8)}`;
     const sesionActiva = await prisma.cashier_sessions.findFirst({ where: { status: 'OPEN' } });
@@ -818,7 +826,7 @@ cajaRouter.post('/pago-prestamo', async (req: Request, res: Response) => {
       });
 
       // 2. Registro de pago de préstamo
-      await tx.loan_payments.create({
+      const pagoRegistro = await tx.loan_payments.create({
         data: {
           loan_id: prestamo.id,
           transaction_id: transaccion.id,
@@ -826,34 +834,103 @@ cajaRouter.post('/pago-prestamo', async (req: Request, res: Response) => {
         }
       });
 
-      // 3. Actualizar saldo de préstamo
-      const nuevoSaldoPrestamo = Math.max(0, Number(prestamo.principal_balance) - cantidad * 0.8);
-      await tx.loans.update({
-        where: { id: prestamo.id },
-        data: {
-          principal_balance: nuevoSaldoPrestamo,
-          status: nuevoSaldoPrestamo === 0 ? 'PAID_OFF' : 'ACTIVE'
-        }
+      // 3. Buscar cuotas pendientes (OPEN o PARTIAL). Si el préstamo no tiene cuotas
+      //    generadas (ej. préstamos de prueba), se crea una parcialidad con el saldo actual
+      //    para que el trigger trg_loan_payment_allocations_after_insert actualice principal_balance.
+      let cuotasPendientes = await tx.loan_installments.findMany({
+        where: {
+          loan_id: prestamo.id,
+          status: { in: ['OPEN', 'PARTIAL'] }
+        },
+        orderBy: { installment_number: 'asc' }
       });
 
+      const saldoActual = Number(prestamo.principal_balance);
+      if (cuotasPendientes.length === 0 && saldoActual > 0) {
+        const ultimaCuota = await tx.loan_installments.findFirst({
+          where: { loan_id: prestamo.id },
+          orderBy: { installment_number: 'desc' }
+        });
+        const siguienteNumero = (ultimaCuota?.installment_number ?? 0) + 1;
+        const nuevaCuota = await tx.loan_installments.create({
+          data: {
+            loan_id: prestamo.id,
+            installment_number: siguienteNumero,
+            due_date: new Date(),
+            scheduled_principal: saldoActual,
+            scheduled_interest: 0,
+            late_fee_due: 0,
+            status: 'OPEN'
+          }
+        });
+        cuotasPendientes = [nuevaCuota];
+      }
+
+      let restante = cantidad;
+      let saldoDisponible = saldoActual;
+      const asignaciones: Array<{ installment_id: string; principal: number; interest: number; late_fee: number }> = [];
+
+      for (const cuota of cuotasPendientes) {
+        if (restante <= 0) break;
+
+        const moraPendiente = Math.max(0, Number(cuota.late_fee_due) - Number(cuota.late_fee_paid));
+        const interesPendiente = Math.max(0, Number(cuota.scheduled_interest) - Number(cuota.interest_paid));
+        const capitalPendiente = Math.min(
+          saldoDisponible,
+          Math.max(0, Number(cuota.scheduled_principal) - Number(cuota.principal_paid))
+        );
+
+        const moraAbono = Math.min(restante, moraPendiente);
+        restante = Math.round((restante - moraAbono) * 100) / 100;
+
+        const interesAbono = Math.min(restante, interesPendiente);
+        restante = Math.round((restante - interesAbono) * 100) / 100;
+
+        const capitalAbono = Math.min(restante, capitalPendiente);
+        restante = Math.round((restante - capitalAbono) * 100) / 100;
+        saldoDisponible = Math.round((saldoDisponible - capitalAbono) * 100) / 100;
+
+        if (moraAbono > 0 || interesAbono > 0 || capitalAbono > 0) {
+          await tx.loan_payment_allocations.create({
+            data: {
+              loan_payment_id: pagoRegistro.id,
+              installment_id: cuota.id,
+              principal_amount: capitalAbono,
+              interest_amount: interesAbono,
+              late_fee_amount: moraAbono
+            }
+          });
+          asignaciones.push({
+            installment_id: cuota.id.toString(),
+            principal: capitalAbono,
+            interest: interesAbono,
+            late_fee: moraAbono
+          });
+        }
+      }
+
+      const prestamoActualizado = await tx.loans.findUnique({
+        where: { id: prestamo.id }
+      });
+      const nuevoSaldoPrestamo = Number(prestamoActualizado?.principal_balance ?? saldoDisponible);
+
       // 4. Acreditar puntos de lealtad al socio
+      // NOTA: El trigger de MySQL 'trg_loyalty_movements_after_insert' actualiza
+      // automáticamente points_balance en loyalty_accounts al insertar el movimiento.
+      // NO se debe hacer update manual de points_balance aquí para evitar doble conteo.
       const loyaltyAccount = await tx.loyalty_accounts.findFirst({
         where: { customer_id: cliente.id }
       });
 
       if (loyaltyAccount) {
-        await tx.loyalty_accounts.update({
-          where: { customer_id: cliente.id },
-          data: { points_balance: loyaltyAccount.points_balance + puntosAbono }
-        });
-
         await tx.loyalty_movements.create({
           data: {
             customer_id: cliente.id,
             related_transaction_id: transaccion.id,
             movement_type: 'EARN',
             points_delta: puntosAbono,
-            description: `Puntos por abono puntual a préstamo ${prestamo.contract_number}`
+            description: `Puntos por abono puntual a préstamo ${prestamo.contract_number}`,
+            created_by_user_id: sesionActiva ? sesionActiva.cashier_user_id : null
           }
         });
       }
@@ -869,7 +946,8 @@ cajaRouter.post('/pago-prestamo', async (req: Request, res: Response) => {
             contract_number: prestamo.contract_number,
             amount: cantidad,
             points_earned: loyaltyAccount ? Number(puntosAbono) : 0,
-            principal_balance: nuevoSaldoPrestamo
+            principal_balance: nuevoSaldoPrestamo,
+            asignaciones
           }),
           connection_id: BigInt(1)
         }
