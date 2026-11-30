@@ -68,7 +68,10 @@ export default function ModuloCatalogos({ onVolver }: ModuloCatalogosProps) {
         getApiUrl('/api/catalogos/temporadas'),
         { signal }
       )
-      if (respuesta.status === 403) {
+      if (
+        respuesta.status === 403 ||
+        respuesta.headers.get('x-catalog-available') === 'false'
+      ) {
         setDisponibilidadHabilitada(false)
         setCatalogos([])
         return

@@ -112,7 +112,17 @@ function normalizarCampo(campo: unknown) {
     ingresosmensuales: { columna: 'income', etiqueta: 'Ingresos mensuales' },
     income: { columna: 'income', etiqueta: 'Ingresos mensuales' },
     estado: { columna: 'status', etiqueta: 'Estado' },
-    status: { columna: 'status', etiqueta: 'Estado' }
+    status: { columna: 'status', etiqueta: 'Estado' },
+    tasadeinteresanual: { columna: 'audit_only', etiqueta: 'Tasa de Interés Anual' },
+    tasadeinteres: { columna: 'audit_only', etiqueta: 'Tasa de Interés' },
+    tasa: { columna: 'audit_only', etiqueta: 'Tasa de Interés Anual' },
+    frecuenciadepago: { columna: 'audit_only', etiqueta: 'Frecuencia de pago' },
+    frecuencia: { columna: 'audit_only', etiqueta: 'Frecuencia de pago' },
+    fechalimitedepago: { columna: 'audit_only', etiqueta: 'Fecha límite de pago' },
+    fechalimite: { columna: 'audit_only', etiqueta: 'Fecha límite de pago' },
+    montodecuota: { columna: 'audit_only', etiqueta: 'Monto de cuota' },
+    cuota: { columna: 'audit_only', etiqueta: 'Monto de cuota' },
+    plazo: { columna: 'audit_only', etiqueta: 'Plazo' }
   };
 
   return campos[clave] || null;
@@ -558,7 +568,7 @@ clientesRouter.get('/:id/modificaciones', async (req: Request, res: Response) =>
 clientesRouter.post('/:id/modificaciones', async (req: Request, res: Response) => {
   try {
     const clienteId = BigInt(req.params.id);
-    const { campo, nuevo, motivo, supervisorNombre } = req.body;
+    const { campo, anterior, nuevo, motivo, supervisorNombre } = req.body;
     const campoModificado = normalizarCampo(campo);
 
     if (!campoModificado || nuevo === undefined || nuevo === null ||
@@ -606,6 +616,9 @@ clientesRouter.post('/:id/modificaciones', async (req: Request, res: Response) =
       valorNuevo = ingresoNuevo.toFixed(2);
     } else {
       valorNuevo = String(nuevo).trim();
+      if (campoModificado.columna === 'audit_only' && !valorNuevo) {
+        return res.status(400).json({ error: 'El nuevo valor contractual es obligatorio.' });
+      }
       if (campoModificado.columna === 'email') {
         valorNuevo = valorNuevo.toLowerCase();
         if (valorNuevo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(valorNuevo)) {
@@ -643,6 +656,10 @@ clientesRouter.post('/:id/modificaciones', async (req: Request, res: Response) =
         case 'status':
           valorAnterior = cliente.status;
           break;
+        case 'audit_only':
+          valorAnterior =
+            typeof anterior === 'string' && anterior.trim() ? anterior.trim() : 'Valor previo';
+          break;
         default:
           valorAnterior =
             cliente.customer_income_records[0]?.monthly_amount.toFixed(2) || '0.00';
@@ -652,7 +669,14 @@ clientesRouter.post('/:id/modificaciones', async (req: Request, res: Response) =
         campoModificado.columna === 'email'
           ? valorAnterior.toLowerCase()
           : valorAnterior;
-      if (valorAnteriorNormalizado === valorNuevo) {
+      if (campoModificado.columna !== 'audit_only' && valorAnteriorNormalizado === valorNuevo) {
+        return { sinCambios: true as const };
+      }
+      if (
+        campoModificado.columna === 'audit_only' &&
+        typeof anterior === 'string' &&
+        anterior.trim() === valorNuevo
+      ) {
         return { sinCambios: true as const };
       }
 
@@ -699,6 +723,9 @@ clientesRouter.post('/:id/modificaciones', async (req: Request, res: Response) =
               created_by: actorId
             }
           });
+          break;
+        case 'audit_only':
+          break;
       }
 
       const connectionId = await getMysqlConnectionId(tx);

@@ -54,10 +54,7 @@ catalogosRouter.get('/temporadas', async (_req: Request, res: Response) => {
   try {
     const disponible = await isAreaCatalogAvailable('Supervisor');
     if (!disponible) {
-      return res.status(403).json({
-        error:
-          'La disponibilidad de catálogos para Supervisor está deshabilitada por Administración.'
-      });
+      return res.setHeader('X-Catalog-Available', 'false').json([]);
     }
 
     const [temporadas, promosActivas] = await Promise.all([
