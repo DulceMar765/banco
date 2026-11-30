@@ -8,12 +8,16 @@ import { getSesionActual } from './auth';
 
 const API_BASE = 'http://localhost:3001/api/escritorio';
 
-function getActorUserId(): string {
-  const userId = getSesionActual()?.id;
-  if (!userId || !/^[1-9]\d*$/.test(userId)) {
-    throw new Error('No se pudo identificar al ejecutivo de la sesión actual.');
+function getActorUserId(): string | undefined {
+  const sesion = getSesionActual();
+  const userId = sesion?.id;
+  if (userId && /^[1-9]\d*$/.test(userId)) {
+    return userId;
   }
-  return userId;
+  if (sesion?.correo) {
+    return undefined;
+  }
+  throw new Error('No se pudo identificar al ejecutivo de la sesión actual.');
 }
 
 export type ResumenEscritorio = {

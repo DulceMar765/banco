@@ -84,6 +84,37 @@ function RegistrarCliente({
     evento.preventDefault();
     setError(null);
 
+    const nombreLimpio = nombre.trim();
+    const correoLimpio = correo.trim().toLowerCase();
+    const telefonoLimpio = telefono.trim();
+    const rfcLimpio = rfc.trim().toUpperCase();
+    const curpLimpio = curp.trim().toUpperCase();
+
+    if (!nombreLimpio) {
+      setError("El nombre completo del socio es obligatorio.");
+      return;
+    }
+
+    if (!correoLimpio || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoLimpio)) {
+      setError("Ingresa un correo electrónico válido.");
+      return;
+    }
+
+    if (telefonoLimpio.length > 25) {
+      setError("El teléfono no puede exceder 25 caracteres.");
+      return;
+    }
+
+    if (rfcLimpio && (rfcLimpio.length < 12 || rfcLimpio.length > 13)) {
+      setError("El RFC debe tener entre 12 y 13 caracteres.");
+      return;
+    }
+
+    if (curpLimpio && curpLimpio.length !== 18) {
+      setError("La CURP debe tener exactamente 18 caracteres.");
+      return;
+    }
+
     if (contrasena.length < 8) {
       setError("La contraseña debe tener al menos 8 caracteres.");
       return;
@@ -98,11 +129,11 @@ function RegistrarCliente({
 
     try {
       await onRegistrar({
-        nombre: nombre.trim(),
-        correo: correo.trim(),
-        telefono: telefono.trim(),
-        rfc: rfc.trim(),
-        curp: curp.trim(),
+        nombre: nombreLimpio,
+        correo: correoLimpio,
+        telefono: telefonoLimpio,
+        rfc: rfcLimpio,
+        curp: curpLimpio,
         direccion: direccion.trim(),
         ingreso: ingreso ? Number(ingreso) : undefined,
         tipoIngreso,

@@ -204,7 +204,7 @@ export default function PanelSupervisor({ onLogout }: PanelSupervisorProps = {})
     let montado = true
     Promise.all([
       obtenerLista<SolicitudPrestamoResumen>(
-        '/api/prestamos/solicitudes',
+        '/api/prestamos/solicitudes?incluirProductos=true',
         'solicitudes de préstamo'
       ),
       obtenerLista<OperacionResumen>(

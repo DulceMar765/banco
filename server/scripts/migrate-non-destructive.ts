@@ -180,6 +180,33 @@ BEGIN
     );
 END$$
 
+DROP TRIGGER IF EXISTS trg_product_application_type$$
+CREATE TRIGGER trg_product_application_type
+BEFORE INSERT ON product_applications
+FOR EACH ROW
+BEGIN
+    DECLARE v_type VARCHAR(30);
+    DECLARE v_active BOOLEAN;
+    SELECT product_type, is_active INTO v_type, v_active FROM financial_products WHERE id = NEW.product_id;
+    IF v_type NOT IN ('INVESTMENT','INSURANCE','DEPOSIT_ACCOUNT') OR v_active = FALSE THEN
+        SIGNAL SQLSTATE '45000'
+          SET MESSAGE_TEXT = 'Seleccione un producto activo de ahorro, inversión o seguro; los préstamos usan loan_applications';
+    END IF;
+END$$
+
+DROP TRIGGER IF EXISTS trg_product_application_type_update$$
+CREATE TRIGGER trg_product_application_type_update
+BEFORE UPDATE ON product_applications
+FOR EACH ROW
+BEGIN
+    DECLARE v_type VARCHAR(30);
+    SELECT product_type INTO v_type FROM financial_products WHERE id = NEW.product_id;
+    IF v_type NOT IN ('INVESTMENT','INSURANCE','DEPOSIT_ACCOUNT') THEN
+        SIGNAL SQLSTATE '45000'
+          SET MESSAGE_TEXT = 'Las solicitudes de producto no pueden cambiar a un producto de préstamo';
+    END IF;
+END$$
+
 DELIMITER ;
 `;
 
@@ -193,7 +220,29 @@ DELIMITER ;
     }
   });
 
-  console.log('✅ Triggers de cuentas (sincronización con customers.status) y promociones actualizados.');
+  // 4. Sincronizar account_number_sequences ('ACCOUNT') por encima del sufijo máximo en accounts
+  const maxRows = await prisma.$queryRawUnsafe<Array<{ max_suffix: bigint | number | null }>>(`
+    SELECT MAX(CAST(SUBSTRING(account_number, 6) AS UNSIGNED)) AS max_suffix
+      FROM accounts
+     WHERE account_number REGEXP '^CTA[0-9]{12,}$'
+  `);
+  const maxSuffix = Number(maxRows[0]?.max_suffix || 0);
+  const currentSeq = await prisma.account_number_sequences.findUnique({
+    where: { sequence_name: 'ACCOUNT' }
+  });
+  const minNextValue = BigInt(Math.max(maxSuffix + 1, 1));
+  if (!currentSeq) {
+    await prisma.account_number_sequences.create({
+      data: { sequence_name: 'ACCOUNT', next_value: minNextValue }
+    });
+  } else if (currentSeq.next_value < minNextValue) {
+    await prisma.account_number_sequences.update({
+      where: { sequence_name: 'ACCOUNT' },
+      data: { next_value: minNextValue }
+    });
+  }
+
+  console.log('✅ Triggers de cuentas, product_applications, promociones y secuencia ACCOUNT actualizados.');
   console.log('🎉 Migración no destructiva completada con éxito.');
 }
 

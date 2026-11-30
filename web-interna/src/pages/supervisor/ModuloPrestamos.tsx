@@ -13,6 +13,7 @@ import {
   XCircle,
   Percent,
 } from 'lucide-react'
+import { getApiUrl } from '../../services/auth'
 import './ModuloPrestamos.css'
 
 type NivelRiesgo = 'bajo' | 'medio' | 'alto' | 'no_evaluado'
@@ -48,6 +49,9 @@ type RendimientoAhorro = {
 
 type SolicitudPrestamo = {
   id: string
+  rawId?: string
+  origen?: 'PRESTAMO' | 'PRODUCTO'
+  tipoProducto?: string
   folio: string
   cliente: string
   rfc: string
@@ -148,7 +152,7 @@ export default function ModuloPrestamos({
 
       try {
         const respuesta = await fetch(
-          'http://localhost:3001/api/prestamos/solicitudes',
+          getApiUrl('/api/prestamos/solicitudes?incluirProductos=true'),
           { signal: controlador.signal }
         )
 
@@ -246,6 +250,9 @@ export default function ModuloPrestamos({
 
           return {
             id: String(d.id ?? index + 1),
+            rawId: d.rawId ? String(d.rawId) : String(d.id ?? index + 1),
+            origen: d.origen === 'PRODUCTO' ? 'PRODUCTO' : 'PRESTAMO',
+            tipoProducto: String(d.tipoProducto ?? 'LOAN'),
             folio: String(
               d.folio ??
                 `SOL-${String(d.id ?? index + 1).padStart(3, '0')}`
@@ -370,7 +377,10 @@ export default function ModuloPrestamos({
       return
     }
 
+    const esSolicitudProducto = seleccionada.origen === 'PRODUCTO'
+
     if (
+      !esSolicitudProducto &&
       accion === 'APROBAR' &&
       (!Number.isFinite(tasaEditada) ||
         tasaEditada < 5 ||
@@ -383,20 +393,32 @@ export default function ModuloPrestamos({
     setProcesando(true)
 
     try {
-      const respuesta = await fetch(
-        `http://localhost:3001/api/prestamos/${seleccionada.id}/autorizar`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
+      const endpointDecision = esSolicitudProducto
+        ? getApiUrl(
+            `/api/prestamos/solicitudes-producto/${encodeURIComponent(
+              seleccionada.rawId ?? seleccionada.id
+            )}/resolver`
+          )
+        : getApiUrl(`/api/prestamos/${encodeURIComponent(seleccionada.id)}/autorizar`)
+
+      const payloadDecision = esSolicitudProducto
+        ? {
+            aprobada: accion === 'APROBAR',
+            motivo: motivoDecision.trim(),
+          }
+        : {
             aprobada: accion === 'APROBAR',
             motivo: motivoDecision.trim(),
             tasaPropuesta: tasaEditada,
-          }),
-        }
-      )
+          }
+
+      const respuesta = await fetch(endpointDecision, {
+        method: esSolicitudProducto ? 'PATCH' : 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payloadDecision),
+      })
 
       const resultado = await respuesta.json().catch(() => null)
 
@@ -1037,51 +1059,53 @@ export default function ModuloPrestamos({
               {seleccionada.estado === 'PENDIENTE' ? (
                 <>
                   <div className="mp-decision__campos">
-                    <div className="mp-campo">
-                      <label htmlFor="tasa-ajuste">
-                        Tasa anual a autorizar (%)
-                      </label>
+                    {seleccionada.origen !== 'PRODUCTO' && (
+                      <div className="mp-campo">
+                        <label htmlFor="tasa-ajuste">
+                          Tasa anual a autorizar (%)
+                        </label>
 
-                      <div className="mp-tasa">
+                        <div className="mp-tasa">
+                          <input
+                            id="tasa-ajuste"
+                            type="number"
+                            step="0.5"
+                            min="5"
+                            max="50"
+                            value={tasaEditada}
+                            onChange={(e) =>
+                              setTasaEditada(Number(e.target.value))
+                            }
+                          />
+                          <Percent size={16} aria-hidden="true" />
+                        </div>
+
                         <input
-                          id="tasa-ajuste"
-                          type="number"
+                          type="range"
+                          min="8"
+                          max="35"
                           step="0.5"
-                          min="5"
-                          max="50"
-                          value={tasaEditada}
+                          value={Math.min(35, Math.max(8, tasaEditada))}
                           onChange={(e) =>
                             setTasaEditada(Number(e.target.value))
                           }
+                          aria-label="Ajustar tasa con deslizador"
                         />
-                        <Percent size={16} aria-hidden="true" />
-                      </div>
 
-                      <input
-                        type="range"
-                        min="8"
-                        max="35"
-                        step="0.5"
-                        value={Math.min(35, Math.max(8, tasaEditada))}
-                        onChange={(e) =>
-                          setTasaEditada(Number(e.target.value))
-                        }
-                        aria-label="Ajustar tasa con deslizador"
-                      />
-
-                      <small>
-                        Tasa validada por el servidor entre 5% y 50%. Si se
-                        ajusta, el valor original de la solicitud no se
-                        sobrescribe.
-                      </small>
-                      {tasaEditada !== seleccionada.tasaPropuesta && (
-                        <small className="mp-nota">
-                          El desglose informativo sigue calculado con la tasa
-                          original solicitada; el ajuste quedará documentado
-                          en el dictamen.
+                        <small>
+                          Tasa validada por el servidor entre 5% y 50%. Si se
+                          ajusta, el valor original de la solicitud no se
+                          sobrescribe.
                         </small>
-                      )}
-                    </div>
+                        {tasaEditada !== seleccionada.tasaPropuesta && (
+                          <small className="mp-nota">
+                            El desglose informativo sigue calculado con la tasa
+                            original solicitada; el ajuste quedará documentado
+                            en el dictamen.
+                          </small>
+                        )}
+                      </div>
+                    )}
 
                     <div className="mp-campo mp-campo--motivo">
                       <label htmlFor="motivo-decision">
@@ -1120,7 +1144,11 @@ export default function ModuloPrestamos({
                       disabled={procesando}
                     >
                       <XCircle size={16} aria-hidden="true" />
-                      {procesando ? 'Procesando...' : 'Rechazar préstamo'}
+                      {procesando
+                        ? 'Procesando...'
+                        : seleccionada.origen === 'PRODUCTO'
+                          ? 'Rechazar solicitud'
+                          : 'Rechazar préstamo'}
                     </button>
 
                     <button
@@ -1130,7 +1158,11 @@ export default function ModuloPrestamos({
                       disabled={procesando}
                     >
                       <CheckCircle2 size={16} aria-hidden="true" />
-                      {procesando ? 'Procesando...' : 'Autorizar préstamo'}
+                      {procesando
+                        ? 'Procesando...'
+                        : seleccionada.origen === 'PRODUCTO'
+                          ? 'Autorizar solicitud'
+                          : 'Autorizar préstamo'}
                     </button>
                   </div>
                 </>
@@ -1152,7 +1184,9 @@ export default function ModuloPrestamos({
                     <strong>
                       {seleccionada.estado === 'APROBADO'
                         ? seleccionada.estadoDesembolso ??
-                          'Autorizado - Pendiente de Desembolso'
+                          (seleccionada.origen === 'PRODUCTO'
+                            ? 'Solicitud aprobada'
+                            : 'Autorizado - Pendiente de Desembolso')
                         : `Dictamen emitido: Solicitud ${seleccionada.estado}`}
                     </strong>
 
@@ -1168,7 +1202,8 @@ export default function ModuloPrestamos({
                       </p>
                     )}
 
-                    {seleccionada.estado === 'APROBADO' && (
+                    {seleccionada.estado === 'APROBADO' &&
+                      seleccionada.origen !== 'PRODUCTO' && (
                       <>
                         <p
                           style={{

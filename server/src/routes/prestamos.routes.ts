@@ -145,8 +145,9 @@ export function fechaContableDeAutorizacion(fecha: Date) {
  */
 prestamosRouter.get(
   '/solicitudes',
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
+      const incluirProductos = String(req.query.incluirProductos || '') === 'true';
       const solicitudes = await prisma.loan_applications.findMany({
         where: {
           customers: {
@@ -412,11 +413,118 @@ prestamosRouter.get(
 
           fechaSolicitud: solicitud.created_at
             .toISOString()
-            .split('T')[0]
+            .split('T')[0],
+          origen: 'PRESTAMO',
+          rawId: solicitud.id.toString(),
+          tipoProducto: 'LOAN'
         };
       });
 
-      return res.json(serializeData(resultado));
+      if (!incluirProductos) {
+        return res.json(serializeData(resultado));
+      }
+
+      const productApps = await prisma.product_applications.findMany({
+        where: {
+          customers: {
+            is: {
+              status: 'ACTIVE'
+            }
+          },
+          status: {
+            in: ['SUBMITTED', 'IN_REVIEW']
+          }
+        },
+        include: {
+          customers: {
+            include: {
+              customer_income_records: {
+                orderBy: { created_at: 'desc' }
+              },
+              accounts: {
+                where: { status: 'ACTIVE' },
+                include: {
+                  financial_products: {
+                    select: {
+                      product_type: true,
+                      default_annual_rate: true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          financial_products: true
+        },
+        orderBy: {
+          submitted_at: 'desc'
+        }
+      });
+
+      const resultadoProductos = productApps.map((pa) => {
+        const cliente = pa.customers;
+        const registrosIngresos = cliente?.customer_income_records ?? [];
+        const ingresoVerificado = registrosIngresos.find((r) => r.verified);
+        const ingresoDeclarado = registrosIngresos.find((r) => r.is_declared);
+        const tasaAnual = new Prisma.Decimal(
+          pa.proposed_annual_rate ?? pa.financial_products.default_annual_rate ?? 0
+        );
+        const appData =
+          pa.application_data && typeof pa.application_data === 'object' && !Array.isArray(pa.application_data)
+            ? (pa.application_data as Record<string, unknown>)
+            : {};
+        const plazoMeses = Number(appData.plazoMeses || 12) || 12;
+        const nombreCliente = [
+          cliente?.first_name,
+          cliente?.middle_name,
+          cliente?.paternal_surname,
+          cliente?.maternal_surname
+        ]
+          .filter(Boolean)
+          .join(' ');
+
+        return {
+          id: `prod-${pa.id.toString()}`,
+          rawId: pa.id.toString(),
+          origen: 'PRODUCTO',
+          tipoProducto: pa.financial_products.product_type,
+          folio: `SOL-PRO-${String(pa.id).padStart(4, '0')}`,
+          cliente: nombreCliente || 'Cliente no identificado',
+          rfc: cliente?.rfc || '',
+          producto: pa.financial_products.name,
+          montoSolicitado: Number(pa.requested_amount ?? 0),
+          plazoMeses,
+          tasaPropuesta: Number(tasaAnual),
+          tasaPropuestaPct: tasaAnual.mul(100),
+          desglosePrestamo: null,
+          rendimientoAhorro: calcularRendimientoAhorro(cliente?.accounts ?? []),
+          estado: pa.status,
+          estadoEtiqueta: etiquetaEstadoSolicitud(pa.status),
+          ingresosComprobados: ingresoVerificado ? Number(ingresoVerificado.monthly_amount) : null,
+          ingresosDeclarados: ingresoDeclarado ? Number(ingresoDeclarado.monthly_amount) : null,
+          gastosDeclarados: null,
+          deudasActuales: null,
+          scoreRiesgo: null,
+          nivelRiesgo: 'no_evaluado',
+          evaluacionRiesgoDisponible: false,
+          esDudoso: false,
+          motivoDudoso: null,
+          historialPrestamos: [],
+          tieneHistorialCrediticio: false,
+          estadoHistorial: 'SIN_HISTORIAL',
+          verificacionRFC: {
+            verificado: false,
+            estado: 'NO_VERIFICADO'
+          },
+          fechaSolicitud: pa.submitted_at.toISOString().split('T')[0]
+        };
+      });
+
+      const combinadas = [...resultado, ...resultadoProductos].sort((a, b) =>
+        b.fechaSolicitud.localeCompare(a.fechaSolicitud)
+      );
+
+      return res.json(serializeData(combinadas));
 
     } catch (error: any) {
       console.error(

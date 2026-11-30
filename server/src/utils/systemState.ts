@@ -450,6 +450,37 @@ export function sanitizeErrorMessage(
     };
   }
 
+  if (error?.code === 'P2028') {
+    return {
+      status: 503,
+      message: 'La operación tardó demasiado en completarse; intente nuevamente.'
+    };
+  }
+
+  if (rawMessage.includes('customers_chk_1')) {
+    return {
+      status: 400,
+      message: 'El RFC debe tener entre 12 y 13 caracteres válidos.'
+    };
+  }
+
+  if (rawMessage.includes('customers_chk_2')) {
+    return {
+      status: 400,
+      message: 'La CURP debe tener exactamente 18 caracteres válidos.'
+    };
+  }
+
+  if (
+    rawMessage.includes('loan_applications_chk_') ||
+    rawMessage.includes('product_applications_chk_')
+  ) {
+    return {
+      status: 400,
+      message: 'Los montos, plazos o tasas de la solicitud están fuera del rango permitido.'
+    };
+  }
+
   // Nunca exponer trazas internas de Prisma o SQL al cliente
   if (
     rawMessage.includes('Prisma') ||

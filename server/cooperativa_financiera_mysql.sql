@@ -1527,9 +1527,9 @@ BEGIN
     DECLARE v_type VARCHAR(30);
     DECLARE v_active BOOLEAN;
     SELECT product_type, is_active INTO v_type, v_active FROM financial_products WHERE id = NEW.product_id;
-    IF v_type NOT IN ('INVESTMENT','INSURANCE') OR v_active = FALSE THEN
+    IF v_type NOT IN ('INVESTMENT','INSURANCE','DEPOSIT_ACCOUNT') OR v_active = FALSE THEN
         SIGNAL SQLSTATE '45000'
-          SET MESSAGE_TEXT = 'Seleccione un producto activo de inversión o seguro; los préstamos usan loan_applications';
+          SET MESSAGE_TEXT = 'Seleccione un producto activo de ahorro, inversión o seguro; los préstamos usan loan_applications';
     END IF;
 END$$
 
@@ -1539,9 +1539,9 @@ FOR EACH ROW
 BEGIN
     DECLARE v_type VARCHAR(30);
     SELECT product_type INTO v_type FROM financial_products WHERE id = NEW.product_id;
-    IF v_type NOT IN ('INVESTMENT','INSURANCE') THEN
+    IF v_type NOT IN ('INVESTMENT','INSURANCE','DEPOSIT_ACCOUNT') THEN
         SIGNAL SQLSTATE '45000'
-          SET MESSAGE_TEXT = 'Las solicitudes de inversión/seguro no pueden cambiar a producto de préstamo';
+          SET MESSAGE_TEXT = 'Las solicitudes de producto no pueden cambiar a un producto de préstamo';
     END IF;
 END$$
 

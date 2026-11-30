@@ -398,6 +398,13 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
 
     const rfcTrim = String(rfc || '').trim().toUpperCase() || null;
     const curpTrim = String(curp || '').trim().toUpperCase() || null;
+    const telefonoTrim = String(telefono || '').trim() || null;
+
+    if (telefonoTrim && telefonoTrim.length > 25) {
+      return res.status(400).json({
+        error: 'El teléfono no puede exceder 25 caracteres.'
+      });
+    }
 
     // Validar RFC.
     if (rfcTrim && (rfcTrim.length < 12 || rfcTrim.length > 13)) {
@@ -539,7 +546,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
           paternal_surname,
           maternal_surname,
           email: emailTrim,
-          phone: telefono?.trim() || null,
+          phone: telefonoTrim,
           rfc: rfcTrim,
           curp: curpTrim,
           address_line: direccion?.trim() || null,
@@ -547,10 +554,20 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
         }
       });
 
-      // 3. Crear usuario de acceso deshabilitado.
+      // 3. Crear usuario de acceso deshabilitado (username máximo 60 caracteres).
+      let usernameCandidate = emailTrim.slice(0, 60);
+      const usernameEnUso = await tx.app_users.findUnique({
+        where: { username: usernameCandidate },
+        select: { id: true }
+      });
+      if (usernameEnUso) {
+        const sufijo = `_${nuevoCliente.id}`;
+        usernameCandidate = `${emailTrim.slice(0, Math.max(1, 60 - sufijo.length))}${sufijo}`;
+      }
+
       const nuevoUsuario = await tx.app_users.create({
         data: {
-          username: emailTrim,
+          username: usernameCandidate,
           email: emailTrim,
           password_hash: passwordHash,
           customer_id: nuevoCliente.id,
@@ -642,45 +659,60 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
       });
 
       if (!productoCuenta) {
-        productoCuenta = await tx.financial_products.create({
-          data: {
-            code: 'CTA-AHORRO-01',
-            name: 'Cuenta de Ahorro Básica',
-            product_type: 'DEPOSIT_ACCOUNT',
-            description: 'Cuenta básica de ahorro y operaciones',
-            minimum_amount: 0.0,
-            default_annual_rate: 0.02,
-            is_active: true
-          }
+        const productoBase = await tx.financial_products.findUnique({
+          where: { code: 'CTA-AHORRO-01' }
         });
-      }
-
-      // 8. Generar número de cuenta.
-      let nextSeq = BigInt(customerSequence);
-
-      try {
-        const seq = await tx.account_number_sequences.findUnique({
-          where: { sequence_name: 'ACCOUNT' }
-        });
-
-        if (seq) {
-          nextSeq = seq.next_value;
-
-          await tx.account_number_sequences.update({
-            where: { sequence_name: 'ACCOUNT' },
+        if (productoBase && productoBase.product_type === 'DEPOSIT_ACCOUNT') {
+          productoCuenta = await tx.financial_products.update({
+            where: { id: productoBase.id },
+            data: { is_active: true }
+          });
+        } else {
+          const codigoFallback = productoBase
+            ? `CTA-AHORRO-BASE-${Date.now()}`
+            : 'CTA-AHORRO-01';
+          productoCuenta = await tx.financial_products.create({
             data: {
-              next_value: nextSeq + BigInt(1)
+              code: codigoFallback,
+              name: 'Cuenta de Ahorro Básica',
+              product_type: 'DEPOSIT_ACCOUNT',
+              description: 'Cuenta básica de ahorro y operaciones',
+              minimum_amount: 0.0,
+              default_annual_rate: 0.02,
+              is_active: true
             }
           });
         }
-      } catch {
-        // Se conserva el valor alternativo si no existe la secuencia.
+      }
+
+      // 8. Generar número de cuenta único y mantener secuencia sincronizada.
+      let nextSeq = BigInt(customerSequence);
+      const seq = await tx.account_number_sequences.findUnique({
+        where: { sequence_name: 'ACCOUNT' }
+      });
+      if (seq && seq.next_value > nextSeq) {
+        nextSeq = seq.next_value;
       }
 
       const anioCorto = String(anio).substring(2);
-
-      const numeroCuenta =
+      let numeroCuenta =
         `CTA${anioCorto}${String(nextSeq).padStart(10, '0')}`;
+
+      while (
+        await tx.accounts.findUnique({
+          where: { account_number: numeroCuenta },
+          select: { id: true }
+        })
+      ) {
+        nextSeq += BigInt(1);
+        numeroCuenta = `CTA${anioCorto}${String(nextSeq).padStart(10, '0')}`;
+      }
+
+      await tx.account_number_sequences.upsert({
+        where: { sequence_name: 'ACCOUNT' },
+        update: { next_value: nextSeq + BigInt(1) },
+        create: { sequence_name: 'ACCOUNT', next_value: nextSeq + BigInt(1) }
+      });
 
       // 9. Crear cuenta bancaria.
       const cuentaCreada = await tx.accounts.create({
@@ -737,7 +769,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
             : paternal_surname
         ].join(' '),
         correo: emailTrim,
-        telefono: telefono || '',
+        telefono: telefonoTrim || '',
         cuenta: cuentaCreada.account_number,
         estado: 'Pendiente',
         rfc: rfcTrim || '',
@@ -747,7 +779,7 @@ escritorioRouter.post('/clientes', async (req: Request, res: Response) => {
         tipoIngreso: tipoIngreso || 'Declarado',
         documentos: documentos || {}
       };
-    });
+    }, { maxWait: 10000, timeout: 25000 });
 
     return res.status(201).json(
       serializeData({
@@ -1018,14 +1050,26 @@ escritorioRouter.post('/solicitudes', async (req: Request, res: Response) => {
 
     let meses = 12;
 
-    if (typeof plazo === 'number') {
-      meses = plazo;
+    if (typeof plazo === 'number' && Number.isFinite(plazo) && plazo > 0) {
+      meses = Math.round(plazo);
     } else if (typeof plazo === 'string') {
       const match = plazo.match(/\d+/);
 
       if (match) {
         meses = parseInt(match[0], 10);
+      } else if (
+        product.product_type === 'DEPOSIT_ACCOUNT' ||
+        product.product_type === 'INSURANCE'
+      ) {
+        meses = 12;
       }
+    }
+
+    if (
+      (product.product_type === 'DEPOSIT_ACCOUNT' || product.product_type === 'INSURANCE') &&
+      (!plazo || meses < 1)
+    ) {
+      meses = 12;
     }
 
     if (meses < 1 || meses > 120) {
@@ -1189,7 +1233,7 @@ escritorioRouter.post('/solicitudes', async (req: Request, res: Response) => {
         createdAt: nueva.submitted_at,
         folio: `SOL-PRO-${String(nueva.id).padStart(4, '0')}`
       };
-    });
+    }, { maxWait: 10000, timeout: 20000 });
 
     return res.status(201).json(serializeData({
       id: Number(solicitud.id),

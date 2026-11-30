@@ -22,6 +22,7 @@ import type {
 } from "./Escritorio";
 
 import type { ProductoFinanciero } from "./Productos";
+import { getApiUrl } from "../../services/auth";
 
 import "./Solicitudes.css";
 
@@ -224,7 +225,7 @@ function Solicitudes({
 
       try {
         const respuesta = await fetch(
-          "http://localhost:3001/api/escritorio/productos"
+          getApiUrl("/api/escritorio/productos")
         );
 
         if (!respuesta.ok) {
@@ -294,7 +295,7 @@ function Solicitudes({
   useEffect(() => {
     if (productoInicialId) {
       const existe = productos.some(
-        (producto) => producto.id === productoInicialId
+        (producto) => Number(producto.id) === Number(productoInicialId)
       );
 
       if (existe) {
