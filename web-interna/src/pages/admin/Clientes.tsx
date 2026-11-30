@@ -24,7 +24,8 @@ type EstadoCliente =
   | "Activo"
   | "Pendiente"
   | "Rechazado"
-  | "Suspendido";
+  | "Suspendido"
+  | "Inactivo";
 
 type ClienteAdmin = {
   id: string;
@@ -60,6 +61,7 @@ function normalizarCliente(c: any): ClienteAdmin {
     "Pendiente",
     "Rechazado",
     "Suspendido",
+    "Inactivo",
   ];
 
   return {
@@ -261,7 +263,14 @@ function Clientes() {
     filtroEstado === "Todos" ||
     String(c.estado ?? "") === filtroEstado;
 
-  return coincideTexto && coincideEstado;
+  const coincideSeccion =
+    seccionActiva === "Solicitudes"
+      ? c.estado === "Pendiente"
+      : seccionActiva === "Directorio"
+        ? c.estado !== "Pendiente"
+        : true;
+
+  return coincideTexto && coincideEstado && coincideSeccion;
 });
 
   // Color de los estados
@@ -457,6 +466,7 @@ function Clientes() {
                 <option value="Activo">Activo</option>
                 <option value="Rechazado">Rechazado</option>
                 <option value="Suspendido">Suspendido</option>
+                <option value="Inactivo">Inactivo</option>
               </select>
             </div>
 

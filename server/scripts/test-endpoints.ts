@@ -57,8 +57,18 @@ async function runTests() {
   // 4. Clientes: Listado general
   const clientes = await request('/clientes');
   assert('GET /clientes retorna arreglo no vacío', clientes.status === 200 && Array.isArray(clientes.data) && clientes.data.length > 0);
-  const clienteId = clientes.data?.[0]?.id;
-  console.log(`   ℹ️ Cliente para pruebas de mutación: ID ${clienteId} (${clientes.data?.[0]?.nombre})`);
+  const clienteParaPruebas =
+    clientes.data?.find((cliente: any) =>
+      cliente.statusRaw === 'ACTIVE' &&
+      Array.isArray(cliente.productos) &&
+      cliente.productos.some((producto: any) =>
+        producto.tipo === 'Cuenta bancaria' && producto.estado === 'ACTIVE'
+      )
+    ) ||
+    clientes.data?.find((cliente: any) => cliente.statusRaw === 'ACTIVE') ||
+    clientes.data?.[0];
+  const clienteId = clienteParaPruebas?.id;
+  console.log(`   ℹ️ Cliente para pruebas de mutación: ID ${clienteId} (${clienteParaPruebas?.nombre})`);
 
   // 5. Clientes: Mutación crítica de auditoría acumulativa (POST /clientes/:id/modificaciones)
   const modPayload = {

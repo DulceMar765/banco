@@ -3,6 +3,10 @@ import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 import { prisma } from '../src/lib/prisma.js';
+import {
+  ensureActiveProductRequirements,
+  ensureSupervisorSeedCustomers
+} from './seed-support.js';
 
 dotenv.config({ path: path.resolve(process.cwd(), '.env') });
 
@@ -64,6 +68,10 @@ async function main() {
   } else {
     console.log('ℹ️ Columna branches.settings_json ya existe.');
   }
+
+  await ensureSupervisorSeedCustomers();
+  await ensureActiveProductRequirements();
+  console.log('✅ Semillas de supervisión y requisitos de productos sincronizados.');
 
   // 3. Actualizar triggers mediante cliente mysql (MySQL no soporta CREATE TRIGGER en prepared statements de Prisma)
   const dbUrl = process.env.DATABASE_URL || '';

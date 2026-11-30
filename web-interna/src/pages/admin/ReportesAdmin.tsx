@@ -39,8 +39,10 @@ export default function ReportesAdmin() {
       movimientosCaja: 0,
       personalRegistrado: 0,
     },
+    bitacoraCambios: [],
     clientes: { total: 0, nuevos: 0, pendientes: 0, registros: [] },
-    prestamos: { recibidas: 0, autorizados: 0, rechazados: 0, pendientes: 0, registros: [] },
+    prestamos: { recibidas: 0, autorizados: 0, desembolsados: 0, rechazados: 0, pendientes: 0, registros: [] },
+    solicitudesProducto: { total: 0, pendientes: 0, registros: [] },
     caja: { depositos: 0, retiros: 0, pagos: 0, importeTotal: 0, registros: [] },
     personal: { supervisores: 0, escritorio: 0, cajeros: 0, recepcion: 0, registros: [] },
   });
@@ -169,16 +171,17 @@ export default function ReportesAdmin() {
                 <TrendingUp size={21} />
               </div>
 
-              {datos.caja.registros.length === 0 ? (
+              {!Array.isArray(datos.bitacoraCambios) ||
+              datos.bitacoraCambios.length === 0 ? (
                 renderizarEstadoVacio(
                   "Sin información disponible",
-                  "Cuando existan operaciones registradas, aquí se mostrará su comportamiento general."
+                  "Cuando existan cambios auditados, aparecerán aquí con su área y responsable."
                 )
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "8px" }}>
-                  {datos.caja.registros.slice(0, 5).map((r: any) => (
+                  {datos.bitacoraCambios.slice(0, 10).map((cambio: any) => (
                     <div
-                      key={r.id}
+                      key={cambio.id}
                       style={{
                         display: "flex",
                         justifyContent: "space-between",
@@ -191,16 +194,14 @@ export default function ReportesAdmin() {
                       }}
                     >
                       <span>
-                        <strong>{r.folio}</strong> · {r.tipo} ({r.cliente})
-                        {r.realizadoPor && (
-                          <small style={{ display: "block", color: "#6b6257" }}>
-                            Atendió: <strong>{r.realizadoPor}</strong> ({r.puestoActor || "Caja"})
-                          </small>
-                        )}
+                        <strong>{cambio.descripcion}</strong>
+                        <small style={{ display: "block", color: "#6b6257" }}>
+                          Área: {cambio.area || cambio.entidad} · Realizado por:{" "}
+                          <strong>{cambio.realizadoPor}</strong> (
+                          {cambio.puestoActor})
+                        </small>
                       </span>
-                      <strong>
-                        ${Number(r.monto).toLocaleString("es-MX", { minimumFractionDigits: 2 })} MXN · <small>{r.fecha}</small>
-                      </strong>
+                      <small>{cambio.fechaHora || cambio.fecha}</small>
                     </div>
                   ))}
                 </div>
@@ -411,6 +412,10 @@ export default function ReportesAdmin() {
                 <strong>{datos.prestamos.autorizados}</strong>
               </article>
               <article>
+                <span>Desembolsados</span>
+                <strong>{datos.prestamos.desembolsados}</strong>
+              </article>
+              <article>
                 <span>Rechazados</span>
                 <strong>{datos.prestamos.rechazados}</strong>
               </article>
@@ -453,6 +458,42 @@ export default function ReportesAdmin() {
                 ))}
               </div>
             )}
+
+            <div style={{ marginTop: "18px" }}>
+              <h4>Solicitudes de productos</h4>
+              {datos.solicitudesProducto.registros.length === 0 ? (
+                renderizarEstadoVacio(
+                  "No hay solicitudes de productos",
+                  "Las solicitudes de productos financieros aparecerán aquí."
+                )
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  {datos.solicitudesProducto.registros.map((solicitud: any) => (
+                    <div
+                      key={solicitud.id}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: "8px",
+                        padding: "11px 14px",
+                        borderRadius: "10px",
+                        border: "1px solid #ece5db",
+                        background: "#ffffff",
+                      }}
+                    >
+                      <span>
+                        <strong>{solicitud.folio}</strong> · {solicitud.cliente} ({solicitud.producto})
+                        <small style={{ display: "block", color: "#6b6257" }}>
+                          Responsable: {solicitud.realizadoPor} ({solicitud.puestoActor})
+                        </small>
+                      </span>
+                      <span>{solicitud.estado} · {solicitud.fecha}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         );
 
