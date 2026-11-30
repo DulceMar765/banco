@@ -11,7 +11,9 @@ import {
   Send,
 } from "lucide-react";
 
-import { getApiUrl } from "../../services/auth";
+import { getApiUrl, getSesionActual } from "../../services/auth";
+import { fetchClientes } from "../../services/escritorio";
+import type { Cliente } from "./Escritorio";
 import "./MensajesDuda.css";
 
 type EstadoConsulta = "Pendiente" | "Atendida";
@@ -38,34 +40,66 @@ const categorias = [
   "Otros",
 ];
 
+function obtenerActorUserId(): string {
+  const userId = getSesionActual()?.id;
+  if (!userId || !/^[1-9]\d*$/.test(userId)) {
+    throw new Error("No se pudo identificar al usuario de la sesión actual.");
+  }
+  return userId;
+}
+
 export default function MensajesDuda() {
   const [consultas, setConsultas] = useState<Consulta[]>([]);
+  const [clientes, setClientes] = useState<Cliente[]>([]);
   const [busqueda, setBusqueda] = useState("");
   const [filtro, setFiltro] = useState("Todas");
   const [modalAbierto, setModalAbierto] = useState(false);
   const [consultaSeleccionada, setConsultaSeleccionada] =
     useState<number | null>(null);
 
-  const [nombreCliente, setNombreCliente] = useState("");
+  const [clienteId, setClienteId] = useState("");
   const [categoria, setCategoria] = useState("Préstamos");
   const [asunto, setAsunto] = useState("");
   const [descripcion, setDescripcion] = useState("");
   const [respuesta, setRespuesta] = useState("");
+  const [cargandoClientes, setCargandoClientes] = useState(true);
+  const [enviandoConsulta, setEnviandoConsulta] = useState(false);
+  const [errorCarga, setErrorCarga] = useState<string | null>(null);
+  const [errorFormulario, setErrorFormulario] = useState<string | null>(null);
 
   const cargarConsultas = async () => {
-    try {
-      const res = await fetch(getApiUrl("/api/admin/dudas"));
-      const data = await res.json();
-      if (Array.isArray(data)) {
-        setConsultas(data);
-      }
-    } catch (err) {
-      console.error("Error al cargar consultas de duda:", err);
+    const res = await fetch(getApiUrl("/api/admin/dudas"));
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(data?.error || "No se pudieron cargar las dudas.");
     }
+    if (!Array.isArray(data)) {
+      throw new Error("El servidor devolvió una lista de dudas no válida.");
+    }
+    setConsultas(data);
   };
 
   useEffect(() => {
-    cargarConsultas();
+    let activo = true;
+    Promise.all([fetchClientes(), cargarConsultas()])
+      .then(([socios]) => {
+        if (activo) setClientes(socios);
+      })
+      .catch((error: unknown) => {
+        if (activo) {
+          setErrorCarga(
+            error instanceof Error
+              ? error.message
+              : "No se pudieron cargar los datos de atención."
+          );
+        }
+      })
+      .finally(() => {
+        if (activo) setCargandoClientes(false);
+      });
+    return () => {
+      activo = false;
+    };
   }, []);
 
   const pendientes = consultas.filter(
@@ -92,72 +126,76 @@ export default function MensajesDuda() {
 
   const registrarConsulta = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    setErrorFormulario(null);
+    const cliente = clientes.find((socio) => String(socio.id) === clienteId);
+    if (!cliente) {
+      setErrorFormulario("Selecciona un socio registrado.");
+      return;
+    }
 
+    setEnviandoConsulta(true);
     try {
+      const actorUserId = obtenerActorUserId();
       const res = await fetch(getApiUrl("/api/admin/dudas"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          cliente: nombreCliente.trim(),
+          clienteId: cliente.id,
+          cliente:
+            cliente.customerNumber ||
+            cliente.correo ||
+            `CTE-${cliente.id}`,
+          actorUserId,
           categoria,
           asunto: asunto.trim(),
           descripcion: descripcion.trim(),
         }),
       });
-      if (res.ok) {
-        const creada = await res.json();
-        setConsultas((actuales) => [creada, ...actuales]);
-      } else {
-        throw new Error("Fallo servidor");
+      const resultado = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(resultado?.error || "No se pudo registrar la duda.");
       }
-    } catch {
-      const nuevaConsulta: Consulta = {
-        id: Date.now(),
-        cliente: nombreCliente.trim(),
-        categoria,
-        asunto: asunto.trim(),
-        descripcion: descripcion.trim(),
-        respuesta: "",
-        fecha: new Date().toLocaleDateString("es-MX"),
-        estado: "Pendiente",
-      };
-      setConsultas((actuales) => [nuevaConsulta, ...actuales]);
+      setConsultas((actuales) => [resultado as Consulta, ...actuales]);
+      setClienteId("");
+      setCategoria("Préstamos");
+      setAsunto("");
+      setDescripcion("");
+      setModalAbierto(false);
+    } catch (error) {
+      setErrorFormulario(
+        error instanceof Error
+          ? error.message
+          : "No se pudo registrar la duda."
+      );
+    } finally {
+      setEnviandoConsulta(false);
     }
-
-    setNombreCliente("");
-    setCategoria("Préstamos");
-    setAsunto("");
-    setDescripcion("");
-    setModalAbierto(false);
   };
 
   const guardarRespuesta = async (id: number) => {
     if (!respuesta.trim()) return;
 
     try {
-      await fetch(getApiUrl(`/api/admin/dudas/${id}/responder`), {
+      const actorUserId = obtenerActorUserId();
+      const res = await fetch(getApiUrl(`/api/admin/dudas/${id}/responder`), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ respuesta: respuesta.trim() }),
+        body: JSON.stringify({ respuesta: respuesta.trim(), actorUserId }),
       });
-    } catch (err) {
-      console.error("Error al guardar respuesta:", err);
+      const resultado = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(resultado?.error || "No se pudo guardar la respuesta.");
+      }
+      await cargarConsultas();
+      setRespuesta("");
+      setConsultaSeleccionada(null);
+    } catch (error) {
+      setErrorCarga(
+        error instanceof Error
+          ? error.message
+          : "No se pudo guardar la respuesta."
+      );
     }
-
-    setConsultas((actuales) =>
-      actuales.map((consulta) =>
-        consulta.id === id
-          ? {
-              ...consulta,
-              respuesta: respuesta.trim(),
-              estado: "Atendida",
-            }
-          : consulta
-      )
-    );
-
-    setRespuesta("");
-    setConsultaSeleccionada(null);
   };
 
   return (
@@ -175,12 +213,21 @@ export default function MensajesDuda() {
 
         <button
           className="md-primary-button"
-          onClick={() => setModalAbierto(true)}
+          onClick={() => {
+            setErrorFormulario(null);
+            setModalAbierto(true);
+          }}
         >
           <Plus size={18} />
           Nueva consulta
         </button>
       </div>
+
+      {errorCarga && (
+        <div role="alert" style={{ marginBottom: "16px", color: "#b91c1c" }}>
+          {errorCarga}
+        </div>
+      )}
 
       {/* Estadísticas */}
       <div className="md-stats">
@@ -389,15 +436,39 @@ export default function MensajesDuda() {
             </div>
 
             <form onSubmit={registrarConsulta}>
+              {errorFormulario && (
+                <div role="alert" style={{ marginBottom: "14px", color: "#b91c1c" }}>
+                  {errorFormulario}
+                </div>
+              )}
               <div className="md-form-group">
-                <label>Nombre del cliente</label>
-                <input
-                  type="text"
-                  value={nombreCliente}
-                  onChange={(e) => setNombreCliente(e.target.value)}
-                  placeholder="Nombre completo del cliente"
+                <label htmlFor="duda-cliente">Socio solicitante</label>
+                <select
+                  id="duda-cliente"
+                  value={clienteId}
+                  onChange={(e) => setClienteId(e.target.value)}
+                  disabled={cargandoClientes || clientes.length === 0 || enviandoConsulta}
                   required
-                />
+                  style={{ color: "#1f2937", backgroundColor: "#ffffff" }}
+                >
+                  <option value="" style={{ color: "#1f2937", backgroundColor: "#ffffff" }}>
+                    {cargandoClientes
+                      ? "Cargando socios..."
+                      : clientes.length > 0
+                        ? "Selecciona un socio"
+                        : "No hay socios registrados"}
+                  </option>
+                  {clientes.map((socio) => (
+                    <option
+                      key={socio.id}
+                      value={socio.id}
+                      style={{ color: "#1f2937", backgroundColor: "#ffffff" }}
+                    >
+                      {socio.nombre} · {socio.customerNumber || `CTE-${socio.id}`} ·{" "}
+                      {socio.cuenta || "Sin cuenta"} · #{socio.id}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="md-form-group">
@@ -405,9 +476,14 @@ export default function MensajesDuda() {
                 <select
                   value={categoria}
                   onChange={(e) => setCategoria(e.target.value)}
+                  style={{ color: "#1f2937", backgroundColor: "#ffffff" }}
                 >
                   {categorias.map((item) => (
-                    <option key={item} value={item}>
+                    <option
+                      key={item}
+                      value={item}
+                      style={{ color: "#1f2937", backgroundColor: "#ffffff" }}
+                    >
                       {item}
                     </option>
                   ))}
@@ -448,9 +524,16 @@ export default function MensajesDuda() {
                 <button
                   type="submit"
                   className="md-primary-button"
+                  disabled={
+                    enviandoConsulta ||
+                    cargandoClientes ||
+                    !clienteId ||
+                    !asunto.trim() ||
+                    !descripcion.trim()
+                  }
                 >
                   <Plus size={17} />
-                  Registrar consulta
+                  {enviandoConsulta ? "Registrando..." : "Registrar consulta"}
                 </button>
               </div>
             </form>

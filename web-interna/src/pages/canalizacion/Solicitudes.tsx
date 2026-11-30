@@ -36,45 +36,62 @@ type SolicitudesProps = {
   onRegistrar: (datos: DatosSolicitud) => Promise<void>;
 };
 
-type FiltroEstado =
-  | "Todas"
-  | "Pendientes"
+type EstadoNormalizado =
+  | "Enviada / Pendiente"
   | "En revisión"
-  | "Aprobadas"
-  | "Rechazadas"
-  | "Con correcciones";
+  | "Aprobada · Pendiente de desembolso"
+  | "Desembolsada"
+  | "Rechazada"
+  | "Cancelada"
+  | "Con correcciones"
+  | "Activo"
+  | "Suspendido"
+  | "Inactivo";
+
+type FiltroEstado = "Todas" | EstadoNormalizado;
 
 function normalizarEstado(
-  estadoRaw: string
-): Exclude<FiltroEstado, "Todas"> {
+  estadoRaw: string,
+  estadoCodigo?: string
+): EstadoNormalizado {
+  const codigo = String(estadoCodigo || estadoRaw || "")
+    .toUpperCase()
+    .trim();
+  const estadosPorCodigo: Record<string, EstadoNormalizado> = {
+    DRAFT: "Enviada / Pendiente",
+    SUBMITTED: "Enviada / Pendiente",
+    UNDER_REVIEW: "En revisión",
+    IN_REVIEW: "En revisión",
+    APPROVED: "Aprobada · Pendiente de desembolso",
+    DISBURSED: "Desembolsada",
+    REJECTED: "Rechazada",
+    CANCELLED: "Cancelada",
+    PENDING: "Enviada / Pendiente",
+    ACTIVE: "Activo",
+    BLOCKED: "Suspendido",
+    INACTIVE: "Inactivo",
+  };
+  if (estadosPorCodigo[codigo]) return estadosPorCodigo[codigo];
+
   const estado = String(estadoRaw || "").toLowerCase().trim();
-
-  if (
-    estado.includes("aprob") ||
-    estado === "activo" ||
-    estado === "active"
-  ) {
-    return "Aprobadas";
+  if (estado.includes("desembols")) return "Desembolsada";
+  if (estado.includes("pendiente de desembolso")) {
+    return "Aprobada · Pendiente de desembolso";
   }
-
-  if (estado.includes("rechaz")) return "Rechazadas";
-
-  if (
-    estado.includes("correcc") ||
-    estado.includes("devuelt")
-  ) {
+  if (estado.includes("pendiente") || estado === "draft") {
+    return "Enviada / Pendiente";
+  }
+  if (estado.includes("revis")) return "En revisión";
+  if (estado.includes("aprob")) return "Aprobada · Pendiente de desembolso";
+  if (estado.includes("rechaz")) return "Rechazada";
+  if (estado.includes("cancel")) return "Cancelada";
+  if (estado.includes("correcc") || estado.includes("devuelt")) {
     return "Con correcciones";
   }
-
-  if (
-    estado.includes("revis") ||
-    estado.includes("under_review") ||
-    estado.includes("submitted")
-  ) {
-    return "En revisión";
-  }
-
-  return "Pendientes";
+  if (estado === "activo" || estado === "active") return "Activo";
+  if (estado.includes("suspend") || estado === "blocked") return "Suspendido";
+  if (estado === "inactivo" || estado === "inactive") return "Inactivo";
+  return "Inactivo";
 }
 
 function esClienteActivo(cliente: Cliente): boolean {
@@ -133,11 +150,16 @@ const filtros: {
   icono: typeof FileText;
 }[] = [
   { nombre: "Todas", icono: FileText },
-  { nombre: "Pendientes", icono: Clock3 },
+  { nombre: "Enviada / Pendiente", icono: Clock3 },
   { nombre: "En revisión", icono: AlertCircle },
-  { nombre: "Aprobadas", icono: CheckCircle2 },
-  { nombre: "Rechazadas", icono: XCircle },
+  { nombre: "Aprobada · Pendiente de desembolso", icono: CheckCircle2 },
+  { nombre: "Desembolsada", icono: CheckCircle2 },
+  { nombre: "Rechazada", icono: XCircle },
+  { nombre: "Cancelada", icono: XCircle },
   { nombre: "Con correcciones", icono: AlertCircle },
+  { nombre: "Activo", icono: CheckCircle2 },
+  { nombre: "Suspendido", icono: XCircle },
+  { nombre: "Inactivo", icono: XCircle },
 ];
 
 function Solicitudes({
@@ -212,14 +234,8 @@ function Solicitudes({
         const json: unknown = await respuesta.json();
         const productosRecibidos = extraerProductos(json);
 
-        const productosPrestamo = productosRecibidos.filter(
-          (producto) =>
-            String(producto.categoria || "").toLowerCase().includes("préstamo") ||
-            String(producto.categoria || "").toLowerCase().includes("prestamo")
-        );
-
         if (montado) {
-          setProductos(productosPrestamo);
+          setProductos(productosRecibidos);
         }
       } catch (error) {
         console.error("Error al cargar productos:", error);
@@ -300,7 +316,10 @@ function Solicitudes({
     }
 
     if (!productoSeleccionadoId && productos.length > 0) {
-      setProductoSeleccionadoId(String(productos[0].id));
+      const productoPredeterminado =
+        productos.find((producto) => producto.productTypeRaw === "LOAN") ||
+        productos[0];
+      setProductoSeleccionadoId(String(productoPredeterminado.id));
     }
   }, [
     productos,
@@ -376,10 +395,10 @@ function Solicitudes({
     clientes.forEach((cliente) => {
       const estado = normalizarEstado(cliente.estado);
 
-      if (estado === "Pendientes") conteo.pendientes++;
+      if (estado === "Enviada / Pendiente") conteo.pendientes++;
       else if (estado === "En revisión") conteo.enRevision++;
-      else if (estado === "Aprobadas") conteo.aprobadas++;
-      else if (estado === "Rechazadas") conteo.rechazadas++;
+      else if (estado === "Activo") conteo.aprobadas++;
+      else if (estado === "Rechazada") conteo.rechazadas++;
       else if (estado === "Con correcciones") conteo.conCorrecciones++;
     });
 
@@ -413,7 +432,7 @@ function Solicitudes({
     const consulta = busqueda.toLowerCase().trim();
 
     return solicitudes.filter((solicitud) => {
-      const estado = normalizarEstado(solicitud.estado);
+      const estado = normalizarEstado(solicitud.estado, solicitud.estadoCodigo);
 
       const coincideFiltro =
         filtroActivo === "Todas" || estado === filtroActivo;
@@ -454,7 +473,7 @@ function Solicitudes({
 
     if (!productoParaSolicitud) {
       setErrorValidacion(
-        "Debes seleccionar un producto de préstamo válido."
+        "Debes seleccionar un producto financiero válido."
       );
       return;
     }
@@ -637,7 +656,7 @@ function Solicitudes({
           }}
         >
           <HandCoins size={16} />
-          Solicitudes de Crédito y Financiamiento ({solicitudes.length})
+          Solicitudes Financieras ({solicitudes.length})
         </button>
 
         <button
@@ -671,7 +690,7 @@ function Solicitudes({
           <div>
             <span>
               {tipoVista === "credito"
-                ? "Solicitudes de crédito"
+                ? "Solicitudes financieras"
                 : "Total expedientes"}
             </span>
             <strong>
@@ -691,7 +710,7 @@ function Solicitudes({
             <strong>
               {tipoVista === "credito"
                 ? solicitudes.filter(
-                    (s) => normalizarEstado(s.estado) === "Pendientes"
+                    (s) => normalizarEstado(s.estado, s.estadoCodigo) === "Enviada / Pendiente"
                   ).length
                 : contadoresExpedientes.pendientes}
             </strong>
@@ -707,7 +726,7 @@ function Solicitudes({
             <strong>
               {tipoVista === "credito"
                 ? solicitudes.filter(
-                    (s) => normalizarEstado(s.estado) === "En revisión"
+                    (s) => normalizarEstado(s.estado, s.estadoCodigo) === "En revisión"
                   ).length
                 : contadoresExpedientes.enRevision}
             </strong>
@@ -719,11 +738,15 @@ function Solicitudes({
             <CheckCircle2 size={19} />
           </div>
           <div>
-            <span>Aprobadas / Activas</span>
+            <span>
+              {tipoVista === "credito"
+                ? "Aprobada · Pendiente de desembolso"
+                : "Socios activos"}
+            </span>
             <strong>
               {tipoVista === "credito"
                 ? solicitudes.filter(
-                    (s) => normalizarEstado(s.estado) === "Aprobadas"
+                    (s) => normalizarEstado(s.estado, s.estadoCodigo) === "Aprobada · Pendiente de desembolso"
                   ).length
                 : contadoresExpedientes.aprobadas}
             </strong>
@@ -736,7 +759,7 @@ function Solicitudes({
         <div className="es-table-card solicitudes-table-card">
           <div className="solicitudes-table-header">
             <div>
-              <h2>Solicitudes de Crédito Generadas</h2>
+              <h2>Solicitudes Financieras Generadas</h2>
               <p>
                 Trámites de financiamiento originados y canalizados al
                 supervisor.
@@ -792,7 +815,7 @@ function Solicitudes({
                         <div className="es-empty-icon">
                           <HandCoins size={25} />
                         </div>
-                        <h3>No hay solicitudes de crédito registradas</h3>
+                        <h3>No hay solicitudes financieras registradas</h3>
                         <p>
                           {busqueda
                             ? `No se encontraron coincidencias para "${busqueda}".`
@@ -803,16 +826,12 @@ function Solicitudes({
                   </tr>
                 ) : (
                   solicitudesFiltradas.map((solicitud) => {
-                    const estado = String(
-                      solicitud.estado || ""
-                    ).toLowerCase();
-
                     const requiereRevision =
-                      solicitud.monto > 50000 ||
-                      estado.includes("revis");
+                      normalizarEstado(solicitud.estado, solicitud.estadoCodigo) ===
+                        "En revisión";
 
                     return (
-                      <tr key={solicitud.id}>
+                      <tr key={`${solicitud.origen || "solicitud"}-${solicitud.id}`}>
                         <td>
                           <strong
                             style={{
@@ -820,7 +839,7 @@ function Solicitudes({
                               fontSize: "12.5px",
                             }}
                           >
-                            SOL-{String(solicitud.id).padStart(4, "0")}
+                            {solicitud.folio || `SOL-${String(solicitud.id).padStart(4, "0")}`}
                           </strong>
                         </td>
 
@@ -833,6 +852,11 @@ function Solicitudes({
                         <td>
                           <span style={{ fontSize: "12px", color: "#444" }}>
                             {solicitud.producto}
+                            {solicitud.tipoProducto && (
+                              <div style={{ color: "#6b7280", fontSize: "11px" }}>
+                                {solicitud.tipoProducto}
+                              </div>
+                            )}
                           </span>
                         </td>
 
@@ -869,16 +893,18 @@ function Solicitudes({
                               borderRadius: "6px",
                               fontSize: "11.5px",
                               fontWeight: 600,
-                              background: estado.includes("aprob")
+                              background: normalizarEstado(solicitud.estado, solicitud.estadoCodigo) === "Aprobada · Pendiente de desembolso" ||
+                                normalizarEstado(solicitud.estado, solicitud.estadoCodigo) === "Desembolsada"
                                 ? "#e6f4ea"
-                                : estado.includes("rechaz")
+                                : normalizarEstado(solicitud.estado, solicitud.estadoCodigo) === "Rechazada"
                                 ? "#fce8e6"
                                 : requiereRevision
                                 ? "#fef3c7"
                                 : "#e8f0fe",
-                              color: estado.includes("aprob")
+                              color: normalizarEstado(solicitud.estado, solicitud.estadoCodigo) === "Aprobada · Pendiente de desembolso" ||
+                                normalizarEstado(solicitud.estado, solicitud.estadoCodigo) === "Desembolsada"
                                 ? "#137333"
-                                : estado.includes("rechaz")
+                                : normalizarEstado(solicitud.estado, solicitud.estadoCodigo) === "Rechazada"
                                 ? "#c5221f"
                                 : requiereRevision
                                 ? "#b45309"
@@ -886,7 +912,7 @@ function Solicitudes({
                             }}
                           >
                             {requiereRevision && <ShieldAlert size={12} />}
-                            {solicitud.estado}
+                            {normalizarEstado(solicitud.estado, solicitud.estadoCodigo)}
                           </span>
                         </td>
 
@@ -1235,17 +1261,23 @@ function Solicitudes({
                     fontSize: "13.5px",
                     background:
                       clientesActivos.length === 0 ? "#f3f4f6" : "#fff",
+                    color: "#1f2937",
+                    backgroundColor: "#ffffff",
                   }}
                 >
                   {clientesActivos.length === 0 ? (
-                    <option value="">
+                    <option value="" style={{ color: "#1f2937", backgroundColor: "#ffffff" }}>
                       No hay socios activos disponibles
                     </option>
                   ) : (
                     clientesActivos.map((cliente) => (
-                      <option key={cliente.id} value={cliente.id}>
-                        {cliente.nombre} ·{" "}
-                        {cliente.cuenta || `ID: ${cliente.id}`}
+                      <option
+                        key={cliente.id}
+                        value={cliente.id}
+                        style={{ color: "#1f2937", backgroundColor: "#ffffff" }}
+                      >
+                        {cliente.nombre} · {cliente.customerNumber || `CTE-${cliente.id}`} ·{" "}
+                        {cliente.cuenta || "Sin cuenta"} · #{cliente.id}
                       </option>
                     ))
                   )}
@@ -1260,7 +1292,7 @@ function Solicitudes({
                     }}
                   >
                     No hay socios aprobados y activos disponibles para
-                    solicitar créditos.
+                    solicitudes financieras.
                   </p>
                 )}
               </div>
@@ -1276,7 +1308,7 @@ function Solicitudes({
                     marginBottom: "6px",
                   }}
                 >
-                  Producto de préstamo *
+                  Producto financiero *
                 </label>
 
                 <select
@@ -1297,16 +1329,26 @@ function Solicitudes({
                     border: "1px solid #d1d5db",
                     fontSize: "13.5px",
                     background: "#fff",
+                    color: "#1f2937",
+                    backgroundColor: "#ffffff",
                   }}
                 >
                   {cargandoProductos ? (
-                    <option value="">Cargando productos...</option>
+                    <option value="" style={{ color: "#1f2937", backgroundColor: "#ffffff" }}>
+                      Cargando productos...
+                    </option>
                   ) : productos.length === 0 ? (
-                    <option value="">No hay productos de préstamo</option>
+                    <option value="" style={{ color: "#1f2937", backgroundColor: "#ffffff" }}>
+                      No hay productos activos disponibles
+                    </option>
                   ) : (
                     productos.map((producto) => (
-                      <option key={producto.id} value={producto.id}>
-                        {producto.nombre} · Tasa: {producto.tasa}
+                      <option
+                        key={producto.id}
+                        value={producto.id}
+                        style={{ color: "#1f2937", backgroundColor: "#ffffff" }}
+                      >
+                        {producto.nombre} · {producto.categoria} · Tasa: {producto.tasa}
                       </option>
                     ))
                   )}
@@ -1337,6 +1379,32 @@ function Solicitudes({
                     {formatoMoneda(productoParaSolicitud.montoMaximo)}
                   </p>
                 )}
+                {productoParaSolicitud?.requisitos &&
+                  productoParaSolicitud.requisitos.length > 0 && (
+                    <div
+                      style={{
+                        marginTop: "10px",
+                        padding: "10px 12px",
+                        backgroundColor: "#ffffff",
+                        color: "#1f2937",
+                        border: "1px solid #e5e7eb",
+                        borderRadius: "8px",
+                      }}
+                    >
+                      <strong style={{ fontSize: "12px" }}>
+                        Requisitos del producto
+                      </strong>
+                      <ul style={{ margin: "6px 0 0", paddingLeft: "18px", fontSize: "12px" }}>
+                        {productoParaSolicitud.requisitos.map((requisito) => (
+                          <li key={requisito.id}>
+                            {requisito.nombre}
+                            {requisito.obligatorio ? " · Obligatorio" : " · Opcional"}
+                            {requisito.descripcion ? ` — ${requisito.descripcion}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
               </div>
 
               {/* Monto y plazo */}
@@ -1378,6 +1446,8 @@ function Solicitudes({
                       border: "1px solid #d1d5db",
                       fontSize: "13.5px",
                       boxSizing: "border-box",
+                      color: "#1f2937",
+                      backgroundColor: "#ffffff",
                     }}
                   />
                 </div>
@@ -1407,13 +1477,15 @@ function Solicitudes({
                       border: "1px solid #d1d5db",
                       fontSize: "13.5px",
                       boxSizing: "border-box",
+                      color: "#1f2937",
+                      backgroundColor: "#ffffff",
                     }}
                   >
-                    <option value={6}>6 meses</option>
-                    <option value={12}>12 meses</option>
-                    <option value={18}>18 meses</option>
-                    <option value={24}>24 meses</option>
-                    <option value={36}>36 meses</option>
+                    <option value={6} style={{ color: "#1f2937", backgroundColor: "#ffffff" }}>6 meses</option>
+                    <option value={12} style={{ color: "#1f2937", backgroundColor: "#ffffff" }}>12 meses</option>
+                    <option value={18} style={{ color: "#1f2937", backgroundColor: "#ffffff" }}>18 meses</option>
+                    <option value={24} style={{ color: "#1f2937", backgroundColor: "#ffffff" }}>24 meses</option>
+                    <option value={36} style={{ color: "#1f2937", backgroundColor: "#ffffff" }}>36 meses</option>
                   </select>
                 </div>
               </div>
@@ -1429,7 +1501,7 @@ function Solicitudes({
                     marginBottom: "6px",
                   }}
                 >
-                  Destino / Justificación del crédito *
+                  Motivo / destino de la solicitud *
                 </label>
 
                 <textarea
@@ -1446,6 +1518,8 @@ function Solicitudes({
                     fontSize: "13px",
                     resize: "vertical",
                     boxSizing: "border-box",
+                    color: "#1f2937",
+                    backgroundColor: "#ffffff",
                   }}
                 />
               </div>
@@ -1473,7 +1547,11 @@ function Solicitudes({
                   }}
                 >
                   <Calculator size={16} />
-                  <span>Simulación y capacidad de pago</span>
+                  <span>
+                    {productoParaSolicitud?.productTypeRaw === "LOAN"
+                      ? "Simulación y capacidad de pago"
+                      : "Información del producto"}
+                  </span>
                 </div>
 
                 <div
@@ -1484,23 +1562,26 @@ function Solicitudes({
                     fontSize: "12.5px",
                   }}
                 >
-                  <div>
-                    <span style={{ color: "#6b7280" }}>
-                      Ingreso mensual registrado:
-                    </span>
-                    <strong style={{ display: "block", color: "#111" }}>
-                      {formatoMoneda(evaluacionFinanciera.ingresoMensual)}
-                    </strong>
-                  </div>
-
-                  <div>
-                    <span style={{ color: "#6b7280" }}>
-                      Cuota mensual estimada:
-                    </span>
-                    <strong style={{ display: "block", color: "#166534" }}>
-                      {formatoMoneda(evaluacionFinanciera.cuotaMensual)}
-                    </strong>
-                  </div>
+                  {productoParaSolicitud?.productTypeRaw === "LOAN" && (
+                    <>
+                      <div>
+                        <span style={{ color: "#6b7280" }}>
+                          Ingreso mensual registrado:
+                        </span>
+                        <strong style={{ display: "block", color: "#111" }}>
+                          {formatoMoneda(evaluacionFinanciera.ingresoMensual)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span style={{ color: "#6b7280" }}>
+                          Cuota mensual estimada:
+                        </span>
+                        <strong style={{ display: "block", color: "#166534" }}>
+                          {formatoMoneda(evaluacionFinanciera.cuotaMensual)}
+                        </strong>
+                      </div>
+                    </>
+                  )}
 
                   <div>
                     <span style={{ color: "#6b7280" }}>
@@ -1511,27 +1592,44 @@ function Solicitudes({
                     </strong>
                   </div>
 
-                  <div>
-                    <span style={{ color: "#6b7280" }}>
-                      Ratio de endeudamiento:
-                    </span>
-                    <strong
-                      style={{
-                        display: "block",
-                        color:
-                          evaluacionFinanciera.ratioEndeudamiento > 40
-                            ? "#dc2626"
-                            : "#166534",
-                      }}
-                    >
-                      {evaluacionFinanciera.ingresoMensual > 0
-                        ? `${evaluacionFinanciera.ratioEndeudamiento}%`
-                        : "Sin ingreso registrado"}
-                    </strong>
-                  </div>
+                  {productoParaSolicitud?.productTypeRaw === "LOAN" && (
+                    <div>
+                      <span style={{ color: "#6b7280" }}>
+                        Ratio de endeudamiento:
+                      </span>
+                      <strong
+                        style={{
+                          display: "block",
+                          color:
+                            evaluacionFinanciera.ratioEndeudamiento > 40
+                              ? "#dc2626"
+                              : "#166534",
+                        }}
+                      >
+                        {evaluacionFinanciera.ingresoMensual > 0
+                          ? `${evaluacionFinanciera.ratioEndeudamiento}%`
+                          : "Sin ingreso registrado"}
+                      </strong>
+                    </div>
+                  )}
                 </div>
 
-                {evaluacionFinanciera.ingresoMensual <= 0 ? (
+                {productoParaSolicitud?.productTypeRaw !== "LOAN" ? (
+                  <div
+                    style={{
+                      padding: "10px 12px",
+                      borderRadius: "8px",
+                      fontSize: "12px",
+                      background: "#eff6ff",
+                      border: "1px solid #bfdbfe",
+                      color: "#1e40af",
+                    }}
+                  >
+                    {productoParaSolicitud?.categoria} · Plazo referencial:{" "}
+                    {productoParaSolicitud?.plazo}. La solicitud quedará
+                    registrada para resolución de supervisión.
+                  </div>
+                ) : evaluacionFinanciera.ingresoMensual <= 0 ? (
                   <div
                     style={{
                       padding: "10px 12px",
@@ -1822,8 +1920,8 @@ function Solicitudes({
               }}
             >
               <h2 style={{ margin: 0, fontSize: "17px", color: "#222" }}>
-                Solicitud: SOL-
-                {String(solicitudSeleccionada.id).padStart(4, "0")}
+                Solicitud: {solicitudSeleccionada.folio ||
+                  `SOL-${String(solicitudSeleccionada.id).padStart(4, "0")}`}
               </h2>
 
               <button
@@ -1866,7 +1964,18 @@ function Solicitudes({
                 {solicitudSeleccionada.fecha}
               </div>
               <div>
-                <strong>Estado:</strong> {solicitudSeleccionada.estado}
+                <strong>Estado:</strong>{" "}
+                {normalizarEstado(
+                  solicitudSeleccionada.estado,
+                  solicitudSeleccionada.estadoCodigo
+                )}
+              </div>
+              <div>
+                <strong>Responsable:</strong>{" "}
+                {solicitudSeleccionada.realizadoPor || "No disponible"}
+                {solicitudSeleccionada.puestoActor
+                  ? ` · ${solicitudSeleccionada.puestoActor}`
+                  : ""}
               </div>
 
               {solicitudSeleccionada.motivo && (

@@ -4,8 +4,17 @@ import type {
   Solicitud,
   DatosSolicitud,
 } from '../pages/canalizacion/Escritorio';
+import { getSesionActual } from './auth';
 
 const API_BASE = 'http://localhost:3001/api/escritorio';
+
+function getActorUserId(): string {
+  const userId = getSesionActual()?.id;
+  if (!userId || !/^[1-9]\d*$/.test(userId)) {
+    throw new Error('No se pudo identificar al ejecutivo de la sesión actual.');
+  }
+  return userId;
+}
 
 export type ResumenEscritorio = {
   totalClientes: number;
@@ -46,36 +55,31 @@ export async function fetchResumenEscritorio(): Promise<ResumenEscritorio | null
 export async function fetchClientes(
   busqueda = ''
 ): Promise<Cliente[]> {
-  try {
-    const url = busqueda
-      ? `${API_BASE}/clientes?q=${encodeURIComponent(busqueda)}`
-      : `${API_BASE}/clientes`;
-
-    const res = await fetch(url);
-
-    if (!res.ok) return [];
-
-    return await res.json();
-  } catch (error) {
-    console.warn(
-      'Backend desconectado para /clientes:',
-      error
-    );
-
-    return [];
+  const url = busqueda
+    ? `${API_BASE}/clientes?q=${encodeURIComponent(busqueda)}`
+    : `${API_BASE}/clientes`;
+  const res = await fetch(url);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(data?.error || 'No se pudieron cargar los socios.');
   }
+  if (!Array.isArray(data)) {
+    throw new Error('El servidor devolvió una lista de socios no válida.');
+  }
+  return data;
 }
 
 export async function registrarClienteApi(
   datos: DatosRegistroCliente
 ): Promise<Cliente | null> {
   try {
+    const ejecutivoUserId = getActorUserId();
     const res = await fetch(`${API_BASE}/clientes`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(datos),
+      body: JSON.stringify({ ...datos, ejecutivoUserId }),
     });
 
     if (!res.ok) {
@@ -98,20 +102,15 @@ export async function registrarClienteApi(
 }
 
 export async function fetchSolicitudes(): Promise<Solicitud[]> {
-  try {
-    const res = await fetch(`${API_BASE}/solicitudes`);
-
-    if (!res.ok) return [];
-
-    return await res.json();
-  } catch (error) {
-    console.warn(
-      'Backend desconectado para /solicitudes:',
-      error
-    );
-
-    return [];
+  const res = await fetch(`${API_BASE}/solicitudes`);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(data?.error || 'No se pudieron cargar las solicitudes.');
   }
+  if (!Array.isArray(data)) {
+    throw new Error('El servidor devolvió una lista de solicitudes no válida.');
+  }
+  return data;
 }
 
 // Registra una solicitud utilizando los identificadores reales
@@ -120,6 +119,7 @@ export async function registrarSolicitudApi(
   datos: DatosSolicitud
 ): Promise<Solicitud> {
   try {
+    const ejecutivoUserId = getActorUserId();
     const res = await fetch(`${API_BASE}/solicitudes`, {
       method: 'POST',
       headers: {
@@ -137,6 +137,7 @@ export async function registrarSolicitudApi(
         plazo: datos.plazo,
         motivo: datos.motivo,
         ingresos: datos.ingresos,
+        ejecutivoUserId,
       }),
     });
 
@@ -167,21 +168,40 @@ export type ActividadItem = {
   fecha: string;
   hora: string;
   detalle: string;
+  realizadoPor: string;
+  puestoActor: string;
 };
 
 export async function fetchActividades(): Promise<ActividadItem[]> {
-  try {
-    const res = await fetch(`${API_BASE}/actividad`);
-
-    if (!res.ok) return [];
-
-    return await res.json();
-  } catch (error) {
-    console.warn(
-      'Backend desconectado para /actividad:',
-      error
-    );
-
-    return [];
+  const res = await fetch(`${API_BASE}/actividad`);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(data?.error || 'No se pudo cargar la actividad.');
   }
+  if (!Array.isArray(data)) {
+    throw new Error('El servidor devolvió una lista de actividad no válida.');
+  }
+  return data;
+}
+
+export type NotificacionEscritorio = {
+  id: string;
+  tipo: 'duda' | 'dictamen';
+  modulo: 'Mensajes de duda' | 'Solicitudes';
+  titulo: string;
+  cliente: string;
+  detalle: string;
+  fecha: string;
+};
+
+export async function fetchNotificacionesEscritorio(): Promise<NotificacionEscritorio[]> {
+  const res = await fetch(`${API_BASE}/notificaciones`);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(data?.error || 'No se pudieron cargar las notificaciones.');
+  }
+  if (!Array.isArray(data)) {
+    throw new Error('El servidor devolvió notificaciones no válidas.');
+  }
+  return data;
 }

@@ -1,5 +1,5 @@
 
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState } from "react";
 import {
   Users,
   UserPlus,
@@ -12,8 +12,7 @@ import {
   Eye,
 } from "lucide-react";
 
-import type { Cliente, Solicitud } from "./Escritorio";
-import { fetchActividades } from "../../services/escritorio";
+import type { ActividadItem } from "../../services/escritorio";
 
 import "./Actividad.css";
 
@@ -24,19 +23,11 @@ const FECHA_RESUMEN = new Date().toLocaleDateString("es-MX", {
   year: "numeric",
 });
 
-type ActividadEjecutivo = {
-  id: string;
-  tipo: "atencion" | "registro" | "solicitud";
-  descripcion: string;
-  cliente: string;
-  fecha: string;
-  hora: string;
-  detalle: string;
-};
+type ActividadEjecutivo = ActividadItem;
 
 type ActividadProps = {
-  clientes: Cliente[];
-  solicitudes: Solicitud[];
+  actividades: ActividadItem[];
+  error: string | null;
 };
 
 const obtenerFechaLocal = () => {
@@ -47,23 +38,6 @@ const obtenerFechaLocal = () => {
   const dia = String(fecha.getDate()).padStart(2, "0");
 
   return `${anio}-${mes}-${dia}`;
-};
-
-// Convierte una fecha de formato dd/mm/aaaa a aaaa-mm-dd.
-const convertirFecha = (fecha: string) => {
-  const partes = fecha.split(/[/-]/);
-
-  if (partes.length !== 3) {
-    return "";
-  }
-
-  const [dia, mes, anio] = partes;
-
-  if (anio.length === 4) {
-    return `${anio}-${mes.padStart(2, "0")}-${dia.padStart(2, "0")}`;
-  }
-
-  return "";
 };
 
 const formatoFecha = (fecha: string) => {
@@ -96,90 +70,13 @@ const configuracionTipo = {
   },
 };
 
-function Actividad({ clientes, solicitudes }: ActividadProps) {
+function Actividad({ actividades, error }: ActividadProps) {
   const [filtro, setFiltro] = useState("todas");
-  const [actividadesBackend, setActividadesBackend] = useState<ActividadEjecutivo[]>([]);
-
-  useEffect(() => {
-    let activo = true;
-    fetchActividades().then((items) => {
-      if (activo && Array.isArray(items) && items.length > 0) {
-        setActividadesBackend(items as ActividadEjecutivo[]);
-      }
-    });
-    return () => {
-      activo = false;
-    };
-  }, []);
 
   const [actividadSeleccionada, setActividadSeleccionada] =
     useState<ActividadEjecutivo | null>(null);
 
   const fechaHoy = obtenerFechaLocal();
-
-  // Construye el historial usando los registros reales del backend o los registros existentes
-  const actividades = useMemo<ActividadEjecutivo[]>(() => {
-    if (actividadesBackend.length > 0) {
-      return actividadesBackend;
-    }
-    const registrosClientes: ActividadEjecutivo[] = clientes.map(
-      (cliente) => {
-        const fechaRegistro = new Date(cliente.id);
-
-        const fechaValida = !isNaN(fechaRegistro.getTime());
-
-        return {
-          id: `cliente-${cliente.id}`,
-          tipo: "registro",
-          descripcion: "Registro de nuevo cliente",
-          cliente: cliente.nombre,
-          fecha: fechaValida
-            ? [
-                fechaRegistro.getFullYear(),
-                String(fechaRegistro.getMonth() + 1).padStart(2, "0"),
-                String(fechaRegistro.getDate()).padStart(2, "0"),
-              ].join("-")
-            : "",
-          hora: fechaValida
-            ? fechaRegistro.toLocaleTimeString("es-MX", {
-                hour: "2-digit",
-                minute: "2-digit",
-              })
-            : "--:--",
-          detalle:
-            "Se registró un nuevo cliente en el sistema. Estado actual: " +
-            cliente.estado,
-        };
-      }
-    );
-
-    const registrosSolicitudes: ActividadEjecutivo[] = solicitudes.map(
-      (solicitud) => ({
-        id: `solicitud-${solicitud.id}`,
-        tipo: "solicitud",
-        descripcion: "Solicitud enviada",
-        cliente: solicitud.cliente,
-        fecha: convertirFecha(solicitud.fecha),
-        hora: "--:--",
-        detalle: `Producto: ${solicitud.producto}. Monto: ${solicitud.monto.toLocaleString(
-          "es-MX",
-          {
-            style: "currency",
-            currency: "MXN",
-          }
-        )}. Estado: ${solicitud.estado}.`,
-      })
-    );
-
-    return [...registrosClientes, ...registrosSolicitudes].sort(
-      (a, b) => {
-        const fechaA = `${a.fecha} ${a.hora}`;
-        const fechaB = `${b.fecha} ${b.hora}`;
-
-        return fechaB.localeCompare(fechaA);
-      }
-    );
-  }, [clientes, solicitudes, actividadesBackend]);
 
   // Estadísticas del día.
   const actividadesHoy = actividades.filter(
@@ -207,6 +104,11 @@ function Actividad({ clientes, solicitudes }: ActividadProps) {
 
   return (
     <section className="es-section act-section">
+      {error && (
+        <div role="alert" className="es-empty-state" style={{ color: "#b91c1c" }}>
+          {error}
+        </div>
+      )}
 
       {/* ENCABEZADO */}
       <div className="es-page-heading">
@@ -398,6 +300,7 @@ function Actividad({ clientes, solicitudes }: ActividadProps) {
                 <th>Cliente</th>
                 <th>Fecha</th>
                 <th>Hora</th>
+                <th>Responsable</th>
                 <th>Tipo</th>
                 <th>Detalle</th>
               </tr>
@@ -429,6 +332,13 @@ function Actividad({ clientes, solicitudes }: ActividadProps) {
                         <Clock3 size={13} />
                         {actividad.hora}
                       </span>
+                    </td>
+
+                    <td>
+                      <strong>{actividad.realizadoPor}</strong>
+                      <div style={{ fontSize: "11px", color: "#6b7280" }}>
+                        {actividad.puestoActor}
+                      </div>
                     </td>
 
                     <td>
@@ -519,6 +429,13 @@ function Actividad({ clientes, solicitudes }: ActividadProps) {
                 <span>Tipo de actividad</span>
                 <strong>
                   {configuracionTipo[actividadSeleccionada.tipo].etiqueta}
+                </strong>
+              </div>
+
+              <div>
+                <span>Responsable</span>
+                <strong>
+                  {actividadSeleccionada.realizadoPor} · {actividadSeleccionada.puestoActor}
                 </strong>
               </div>
 

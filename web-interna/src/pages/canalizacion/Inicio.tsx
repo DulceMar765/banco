@@ -15,12 +15,14 @@ import type {
   Solicitud,
   Modulo,
 } from "./Escritorio";
+import type { ActividadItem } from "../../services/escritorio";
 
 import "./Inicio.css";
 
 type InicioProps = {
   clientes: Cliente[];
   solicitudes: Solicitud[];
+  actividades: ActividadItem[];
   onNavigate: (modulo: Modulo) => void;
 };
 
@@ -41,19 +43,58 @@ function obtenerFecha() {
   });
 }
 
+function estadoSolicitud(solicitud: Solicitud): string {
+  switch (solicitud.estadoCodigo) {
+    case "DRAFT":
+    case "SUBMITTED":
+      return "Enviada / Pendiente";
+    case "UNDER_REVIEW":
+    case "IN_REVIEW":
+      return "En revisión";
+    case "APPROVED":
+      return "Aprobada · Pendiente de desembolso";
+    case "DISBURSED":
+      return "Desembolsada";
+    case "REJECTED":
+      return "Rechazada";
+    case "CANCELLED":
+      return "Cancelada";
+    default:
+      return solicitud.estado;
+  }
+}
+
 function Inicio({
   clientes,
   solicitudes,
+  actividades,
   onNavigate,
 }: InicioProps) {
   const listaClientes = clientes;
   const listaSolicitudes = solicitudes;
+  const fechaHoy = new Date();
+  const fechaHoyIso = [
+    fechaHoy.getFullYear(),
+    String(fechaHoy.getMonth() + 1).padStart(2, "0"),
+    String(fechaHoy.getDate()).padStart(2, "0"),
+  ].join("-");
+  const actividadesHoy = actividades.filter(
+    (actividad) => actividad.fecha === fechaHoyIso
+  );
+  const atencionesHoy = actividadesHoy.filter(
+    (actividad) => actividad.tipo === "atencion"
+  ).length;
+  const registrosHoy = actividadesHoy.filter(
+    (actividad) => actividad.tipo === "registro"
+  ).length;
+  const solicitudesHoy = actividadesHoy.filter(
+    (actividad) => actividad.tipo === "solicitud"
+  ).length;
 
   const solicitudesPendientes = listaSolicitudes.filter(
     (solicitud) =>
-      solicitud.estado.toLowerCase().includes("pendiente") ||
-      solicitud.estado.toLowerCase().includes("revisión") ||
-      solicitud.estado.toLowerCase().includes("supervisión")
+      solicitud.estadoCodigo === "DRAFT" ||
+      solicitud.estadoCodigo === "SUBMITTED"
   );
 
   const accesos = [
@@ -228,9 +269,9 @@ function Inicio({
           </div>
 
           <div className="inicio-summary-total">
-            <span>Operaciones registradas</span>
+            <span>Operaciones sincronizadas hoy</span>
             <strong>
-              {listaClientes.length + listaSolicitudes.length}
+              {actividadesHoy.length}
             </strong>
           </div>
 
@@ -239,25 +280,34 @@ function Inicio({
             <div className="inicio-summary-row">
               <div className="inicio-summary-label">
                 <span className="inicio-summary-dot green" />
-                <span>Clientes</span>
+                <span>Atenciones</span>
               </div>
 
-              <strong>{listaClientes.length}</strong>
+              <strong>{atencionesHoy}</strong>
             </div>
 
             <div className="inicio-summary-row">
               <div className="inicio-summary-label">
                 <span className="inicio-summary-dot orange" />
-                <span>Solicitudes</span>
+                <span>Registros de socios</span>
               </div>
 
-              <strong>{listaSolicitudes.length}</strong>
+              <strong>{registrosHoy}</strong>
             </div>
 
             <div className="inicio-summary-row">
               <div className="inicio-summary-label">
                 <span className="inicio-summary-dot brown" />
-                <span>Pendientes</span>
+                <span>Solicitudes enviadas</span>
+              </div>
+
+              <strong>{solicitudesHoy}</strong>
+            </div>
+
+            <div className="inicio-summary-row">
+              <div className="inicio-summary-label">
+                <span className="inicio-summary-dot brown" />
+                <span>Por resolver</span>
               </div>
 
               <strong>{solicitudesPendientes.length}</strong>
@@ -328,14 +378,16 @@ function Inicio({
                   <td>
                     <span
                       className={`es-status ${
-                        solicitud.estado.toLowerCase().includes("pendiente")
+                        solicitud.estadoCodigo === "DRAFT" ||
+                        solicitud.estadoCodigo === "SUBMITTED"
                           ? "inicio-status-pending"
-                          : solicitud.estado.toLowerCase().includes("revisión")
+                          : solicitud.estadoCodigo === "UNDER_REVIEW" ||
+                            solicitud.estadoCodigo === "IN_REVIEW"
                             ? "inicio-status-review"
                             : "inicio-status-sent"
                       }`}
                     >
-                      {solicitud.estado}
+                      {estadoSolicitud(solicitud)}
                     </span>
                   </td>
                 </tr>

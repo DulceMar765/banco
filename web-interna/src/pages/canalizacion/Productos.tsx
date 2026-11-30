@@ -20,12 +20,19 @@ export type ProductoFinanciero = {
   id: number;
   nombre: string;
   categoria: "Préstamos" | "Inversiones" | "Ahorro" | "Servicios";
+  productTypeRaw?: "LOAN" | "INVESTMENT" | "DEPOSIT_ACCOUNT" | "INSURANCE";
   descripcion: string;
   montoMinimo: number;
   montoMaximo: number;
   tasa: string;
   plazo: string;
   beneficios: string[];
+  requisitos?: {
+    id: number;
+    nombre: string;
+    descripcion: string;
+    obligatorio: boolean;
+  }[];
   destacado?: boolean;
 };
 
