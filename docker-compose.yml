@@ -10,6 +10,7 @@ services:
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
+      - --log-bin-trust-function-creators=1
     ports:
       - "127.0.0.1:${MYSQL_HOST_PORT:-3307}:3306"
     volumes:
@@ -31,9 +32,15 @@ services:
     environment:
       NODE_ENV: development
       PORT: "3001"
+      CHOKIDAR_USEPOLLING: "true"
       DATABASE_URL: "mysql://${MYSQL_USER:-banuat_app}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env.docker}@mysql:3306/cooperativa_financiera"
     ports:
       - "127.0.0.1:3001:3001"
+    volumes:
+      - ./server/src:/app/src
+      - ./server/scripts:/app/scripts
+      - ./server/prisma:/app/prisma
+      - ./server/cooperativa_financiera_mysql.sql:/app/cooperativa_financiera_mysql.sql:ro
     depends_on:
       mysql:
         condition: service_healthy
@@ -43,9 +50,10 @@ services:
         - node
         - -e
         - "fetch('http://127.0.0.1:3001/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      start_period: 25s
       interval: 10s
       timeout: 5s
-      retries: 12
+      retries: 15
 
   web:
     build:
@@ -54,8 +62,14 @@ services:
     restart: unless-stopped
     environment:
       VITE_API_PROXY_TARGET: http://api:3001
+      CHOKIDAR_USEPOLLING: "true"
     ports:
       - "127.0.0.1:5173:5173"
+    volumes:
+      - ./web-interna/src:/app/src
+      - ./web-interna/public:/app/public
+      - ./web-interna/index.html:/app/index.html
+      - ./web-interna/vite.config.ts:/app/vite.config.ts
     depends_on:
       api:
         condition: service_healthy
@@ -69,6 +83,24 @@ services:
       timeout: 5s
       retries: 12
 
+  migrate:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    profiles:
+      - migrate
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: "mysql://${MYSQL_USER:-banuat_app}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env.docker}@mysql:3306/cooperativa_financiera"
+    volumes:
+      - ./server/src:/app/src
+      - ./server/scripts:/app/scripts
+      - ./server/prisma:/app/prisma
+    command: ["npm", "run", "db:migrate"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+
   seed:
     build:
       context: ./server
@@ -78,7 +110,11 @@ services:
     environment:
       NODE_ENV: development
       DATABASE_URL: "mysql://${MYSQL_USER:-banuat_app}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env.docker}@mysql:3306/cooperativa_financiera"
-    command: ["npm", "run", "seed:test"]
+    volumes:
+      - ./server/src:/app/src
+      - ./server/scripts:/app/scripts
+      - ./server/prisma:/app/prisma
+    command: ["sh", "-c", "npm run seed:test && npm run db:migrate"]
     depends_on:
       mysql:
         condition: service_healthy

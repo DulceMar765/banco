@@ -4,7 +4,7 @@ import {
   iniciarSesion,
   type Usuario,
 } from '../../services/auth'
-import './Login.css'
+import './login.css'
 
 type Props = {
   onLoginSuccess: (usuario: Usuario) => void

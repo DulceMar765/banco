@@ -73,13 +73,19 @@ docker compose --env-file .env.docker ps
 - API: [http://localhost:3001/api/health](http://localhost:3001/api/health)
 - MySQL desde el equipo anfitrion: `127.0.0.1:3307` (configurable con `MYSQL_HOST_PORT`)
 
-En un volumen MySQL nuevo, Docker carga el esquema desde `server/cooperativa_financiera_mysql.sql`. Para agregar los datos de prueba y cuentas de roles, ejecuta el seeder una sola vez:
+En un volumen MySQL nuevo, Docker carga el esquema desde `server/cooperativa_financiera_mysql.sql`. Al iniciar `api`, el contenedor aplica automáticamente `npm run db:migrate` (migración no destructiva de columnas JSON, enums, `product_requirements` y triggers) y sincroniza en vivo los cambios de `server/src` y `web-interna/src`. Para agregar los datos de prueba y cuentas de roles, ejecuta el seeder una sola vez:
 
 ```powershell
 docker compose --env-file .env.docker --profile seed run --rm seed
 ```
 
-La base persiste en el volumen `mysql_data`; `docker compose down` lo conserva. **No uses `docker compose down -v` si necesitas conservar esos datos.** El esquema se carga solo al inicializar un volumen vacio; cambiar el SQL no modifica una base ya inicializada.
+Si deseas ejecutar manualmente la migración no destructiva sobre un volumen existente:
+
+```powershell
+docker compose --env-file .env.docker --profile migrate run --rm migrate
+```
+
+La base persiste en el volumen `mysql_data`; `docker compose down` lo conserva. **No uses `docker compose down -v` si necesitas conservar esos datos.**
 
 ---
 
